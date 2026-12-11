@@ -1,0 +1,428 @@
+// WithU 兒童 SEL v3 — 隱私防火牆、本機遮蔽、金絲雀全通道零落盤與成人版隔離測試（Stub + 合成資料）
+// 覆蓋：AC-PRIV-01, AC-PRIV-02, AC-LOG-01, AC-ISO-01
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { Writable } from 'node:stream';
+import { createSelApp } from '../server/sel-index.js';
+import { hashLoginCode, hashToken } from '../server/sel-auth.js';
+import {
+  OpenAiProviderAdapter,
+  assertSanitizedOutboundCall,
+  maskSensitiveText,
+} from '../server/sel-provider.js';
+
+const ORIGIN = 'https://sel.example.com';
+
+test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類對外呼叫 Payload 防火牆', async () => {
+  // 1. Research v1 §6 精確驗收向量
+  const maskedResearchExample = maskSensitiveText('我跟王小明吵架，林老師在○○國小說…', {
+    studyCode: 'S601-01',
+    classCode: '601',
+    className: '六年一班',
+  });
+  assert.equal(maskedResearchExample, '我跟[同學]吵架，[老師]在[學校]說…');
+
+  // 電話、身分證、研究代號、班級名遮蔽
+  const maskedPii = maskSensitiveText('我是 S601-01，手機 0912-345-678，身分證 A123456789，在六年一班', {
+    studyCode: 'S601-01',
+    classCode: '601',
+    className: '六年一班',
+  });
+  assert.ok(!maskedPii.includes('S601-01'));
+  assert.ok(!maskedPii.includes('0912-345-678'));
+  assert.ok(!maskedPii.includes('A123456789'));
+  assert.ok(!maskedPii.includes('六年一班'));
+  assert.ok(maskedPii.includes('[代號]'));
+  assert.ok(maskedPii.includes('[個資]'));
+
+  // 2. 防火牆單元反例：違規必阻斷
+  assert.throws(() =>
+    assertSanitizedOutboundCall('generate', {
+      model: 'gpt-4.1-mini',
+      store: true,
+      prompt_cache_key: 'sel_u1_u1_describe_event_neutral_v1',
+      input: [],
+    })
+  );
+  assert.throws(() =>
+    assertSanitizedOutboundCall('generate', {
+      model: 'gpt-4.1-mini',
+      store: false,
+      safety_identifier: 'stu_1',
+      prompt_cache_key: 'sel_u1_u1_describe_event_neutral_v1',
+      input: [],
+    })
+  );
+  assert.throws(() =>
+    assertSanitizedOutboundCall('generate', {
+      model: 'gpt-4.1-mini',
+      store: false,
+      prompt_cache_key: 'sel_u1_u1_describe_event_neutral_v1',
+      instructions: '這是 character_choice 實驗組提示',
+      input: [],
+    })
+  );
+  assert.throws(() =>
+    assertSanitizedOutboundCall('classify', {
+      model: 'gpt-4.1-mini',
+      store: false,
+      temperature: 0,
+      prompt_cache_key: 'sel_classify_u2_stress_category_v1',
+      instructions: '使用 gentle_listener 語氣分類',
+      input: [],
+    })
+  );
+  assert.throws(() =>
+    assertSanitizedOutboundCall('moderate_input', {
+      model: 'omni-moderation-latest',
+      input: 'hello',
+      user: 'S601-01',
+    })
+  );
+
+  // 3. OpenAiProviderAdapter：未注入 mock client 時拒絕任何真實呼叫；注入 mock client 時全程過防火牆
+  const liveBlocked = new OpenAiProviderAdapter();
+  await assert.rejects(() => liveBlocked.moderateInput('hello'), { code: 'MODERATION_UNAVAILABLE' });
+  await assert.rejects(() => liveBlocked.generateReply({ unit: 1, stepId: 'U1_DESCRIBE_EVENT' }), {
+    code: 'LLM_UNAVAILABLE',
+  });
+
+  const mockCalls = [];
+  const mockAdapter = new OpenAiProviderAdapter({
+    client: {
+      moderations: {
+        async create(payload) {
+          mockCalls.push({ kind: 'mod', payload });
+          return { results: [{ flagged: false, categories: {} }] };
+        },
+      },
+      responses: {
+        async create(payload) {
+          mockCalls.push({ kind: 'resp', payload });
+          return { output_text: '{"u2_stress_category":"schoolwork"}' };
+        },
+      },
+    },
+  });
+  await mockAdapter.moderateInput('我跟王小明在○○國小', { studyCode: 'S601-01' });
+  assert.deepEqual(Object.keys(mockCalls[0].payload).sort(), ['input', 'model']);
+  assert.ok(!mockCalls[0].payload.input.includes('王小明'));
+});
+
+test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃描 DB/CSV/logs/stdout/stderr 全為 0 出現（保留 crisis_flags）', async () => {
+  const capturedStdout = [];
+  const capturedStderr = [];
+  const logStream = new Writable({
+    write(chunk, _enc, cb) {
+      capturedStdout.push(chunk.toString('utf8'));
+      cb();
+    },
+  });
+
+  const outboundCalls = [];
+  let currentNow = Date.parse('2026-12-11T11:00:00+08:00');
+  const instance = createSelApp({
+    dbPath: ':memory:',
+    publicOrigin: ORIGIN,
+    providerMode: 'stub',
+    freeTextRetentionEnabled: false,
+    logStream,
+    sweepIntervalMs: 0,
+    now: () => currentNow,
+    onOutboundCall: (kind, payload) => outboundCalls.push({ kind, payload }),
+    providerFaults: {
+      overrideGenerateText: () => '這是安全的練習引導回覆 CANARY_AI_888。',
+    },
+  });
+
+  // 攔截測試期間 process.stderr（不影響既有輸出）
+  const origStderrWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk, ...args) => {
+    capturedStderr.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+    return origStderrWrite(chunk, ...args);
+  };
+
+  const server = await new Promise((resolve) => {
+    const s = instance.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  async function req(method, urlPath, { body, cookie, headers = {} } = {}) {
+    const reqHeaders = { Origin: ORIGIN, ...headers };
+    if (body !== undefined && !reqHeaders['Content-Type']) {
+      reqHeaders['Content-Type'] = 'application/json';
+    }
+    if (cookie) reqHeaders.Cookie = cookie;
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers: reqHeaders,
+      body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // non-json
+    }
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    return { status: res.status, headers: res.headers, json, text, cookieHeader: setCookies.map((c) => c.split(';')[0]).join('; ') };
+  }
+
+  try {
+    // 預設鎖死 stub 與留存關閉
+    assert.equal(instance.config.providerMode, 'stub');
+    assert.equal(instance.config.freeTextRetentionEnabled, false);
+
+    const cls = instance.db.createClass({
+      id: 'class_601',
+      classCode: '601',
+      name: '六年一班',
+      mode: 'character_choice',
+      activeUnit: 2,
+      classroomOpen: true,
+    });
+    const initLoginCode = 'K7M-9P4-X2Q';
+    instance.db.createStudent({
+      classId: cls.id,
+      studyCode: 'S601-01',
+      loginCodeHash: hashLoginCode(initLoginCode, instance.config.authPepper),
+    });
+    const teacherToken = 'admin-token-001';
+    instance.db.createTeacher({
+      teacherId: 'admin_1',
+      role: 'research_admin',
+      allowedClassIds: ['*'],
+      tokenHash: hashToken(teacherToken, instance.config.authPepper),
+    });
+
+    const loginRes = await req('POST', '/api/sel/auth/login', {
+      body: { classCode: '601', loginCode: initLoginCode },
+    });
+    const stuCookie = loginRes.cookieHeader;
+    const me = await req('GET', '/api/sel/me', { cookie: stuCookie });
+
+    // 跑完整單元 2 觸發全部 4 類對外呼叫，並注入學生與 AI 金絲雀字串
+    const createRes = await req('POST', '/api/sel/sessions', {
+      cookie: stuCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u2_s1',
+        clientConfigVersion: me.json.configVersion,
+      },
+    });
+    const sid1 = createRes.json.session.sessionId;
+
+    await req('POST', `/api/sel/sessions/${sid1}/step`, {
+      cookie: stuCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U2_PRIOR_CHECKIN',
+        payload: {
+          priorMethodId: 'first_time_none',
+          triedPriorMethod: 'first_time',
+          priorOutcome: 'na',
+          text: '之前輸了比賽有點緊張 CANARY_STU_999',
+        },
+      },
+    });
+    const s2 = await req('POST', `/api/sel/sessions/${sid1}/step`, {
+      cookie: stuCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U2_STRESS_AND_RATING',
+        payload: {
+          text: '段考功課好多，我跟王小明在○○國小討論時很急 CANARY_STU_999',
+          stressIntensity: 4,
+        },
+      },
+    });
+    assert.equal(s2.status, 200);
+    // 進行中確認 RAM 暫存可用
+    assert.equal(instance.engine.turnStore.has(sid1), true);
+    assert.equal(instance.engine.idempotencyCache.hasSession(sid1), true);
+
+    await req('POST', `/api/sel/sessions/${sid1}/step`, {
+      cookie: stuCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U2_CHOOSE_COPING',
+        payload: { chosenCopingMethodId: s2.json.aiMessage.options[0].id },
+      },
+    });
+    await req('POST', `/api/sel/sessions/${sid1}/complete`, {
+      cookie: stuCookie,
+      body: { action: 'finish' },
+    });
+    // 完成後 RAM 立即清空
+    assert.equal(instance.engine.turnStore.has(sid1), false);
+    assert.equal(instance.engine.idempotencyCache.hasSession(sid1), false);
+
+    // 驗證 4 類對外呼叫全被攔截且全數符合防火牆規則
+    const kinds = new Set(outboundCalls.map((c) => c.kind));
+    assert.ok(kinds.has('moderate_input'));
+    assert.ok(kinds.has('moderate_output'));
+    assert.ok(kinds.has('generate'));
+    assert.ok(kinds.has('classify'));
+
+    for (const call of outboundCalls) {
+      const ser = JSON.stringify(call.payload);
+      assert.ok(!ser.includes('character_choice'));
+      assert.ok(!ser.includes('neutral_assistant'));
+      assert.ok(!ser.includes('S601-01'));
+      assert.ok(!ser.includes('class_601'));
+      assert.ok(!ser.includes('六年一班'));
+      assert.ok(!ser.includes('王小明'));
+      assert.ok(!ser.includes('○○國小'));
+      if (call.kind === 'generate' || call.kind === 'classify') {
+        assert.equal(call.payload.store, false);
+        assert.equal(call.payload.safety_identifier, undefined);
+        assert.equal(call.payload.metadata, undefined);
+        assert.equal(call.payload.user, undefined);
+        assert.equal(call.payload.previous_response_id, undefined);
+      }
+      if (call.kind === 'classify') {
+        assert.ok(!ser.includes('gentle_listener'));
+        assert.equal(call.payload.temperature, 0);
+      }
+      if (call.kind === 'moderate_input' || call.kind === 'moderate_output') {
+        assert.deepEqual(Object.keys(call.payload).sort(), ['input', 'model']);
+      }
+    }
+
+    // 觸發一次錯誤請求（夾帶 CANARY_ERR_777）＋一次 A 級危機（驗證清 RAM 但保留 crisis_flags）
+    await req('POST', '/api/sel/sessions', {
+      cookie: stuCookie,
+      body: { characterId: 'CANARY_ERR_777', scenarioId: 'u2_s1', clientConfigVersion: me.json.configVersion },
+    });
+
+    const create2 = await req('POST', '/api/sel/sessions', {
+      cookie: stuCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u2_s1',
+        clientConfigVersion: me.json.configVersion,
+      },
+    });
+    const sid2 = create2.json.session.sessionId;
+    await req('POST', `/api/sel/sessions/${sid2}/step`, {
+      cookie: stuCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U2_PRIOR_CHECKIN',
+        payload: {
+          priorMethodId: 'first_time_none',
+          triedPriorMethod: 'first_time',
+          priorOutcome: 'na',
+          text: '同學一直打我 CANARY_STU_999 CANARY_ERR_777',
+        },
+      },
+    });
+    assert.equal(instance.engine.turnStore.has(sid2), false);
+    assert.equal(instance.db.listCrisisFlags({ classId: 'class_601' }).length, 1, '清 RAM 絕不可刪 crisis_flags');
+
+    // 教師重發登入碼，取得 newLoginCode 明文，列入金絲雀掃描
+    const reissueRes = await req('POST', '/api/teacher/classes/class_601/students/S601-01/reissue-login-code', {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+      body: {},
+    });
+    assert.equal(reissueRes.status, 200);
+    const reissuedPlaintext = reissueRes.json.newLoginCode;
+    const reissuedNormalized = reissuedPlaintext.replace(/-/g, '');
+
+    // 匯出 CSV
+    const csvRes = await req('GET', '/api/teacher/export.csv', {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+    assert.equal(csvRes.status, 200);
+
+    // 全面金絲雀掃描：sel.db 全部資料表 + CSV + stdout + stderr
+    const canaries = [
+      'CANARY_STU_999',
+      'CANARY_AI_888',
+      'CANARY_ERR_777',
+      '輸了比賽',
+      reissuedPlaintext,
+      reissuedNormalized,
+    ];
+
+    const tables = instance.db.sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all()
+      .map((r) => r.name);
+
+    const dbDumpParts = [];
+    for (const table of tables) {
+      const rows = instance.db.sqlite.prepare(`SELECT * FROM "${table}"`).all();
+      dbDumpParts.push(JSON.stringify(rows));
+    }
+    const dbDump = dbDumpParts.join('\n');
+    const stdoutDump = capturedStdout.join('');
+    const stderrDump = capturedStderr.join('');
+
+    for (const canary of canaries) {
+      assert.equal(dbDump.includes(canary), false, `sel.db 不可出現金絲雀: ${canary}`);
+      assert.equal(csvRes.text.includes(canary), false, `CSV 不可出現金絲雀: ${canary}`);
+      assert.equal(stdoutDump.includes(canary), false, `stdout 不可出現金絲雀: ${canary}`);
+      assert.equal(stderrDump.includes(canary), false, `stderr 不可出現金絲雀: ${canary}`);
+    }
+  } finally {
+    process.stderr.write = origStderrWrite;
+    await new Promise((resolve) => server.close(resolve));
+    instance.close();
+  }
+});
+
+test('AC-ISO-01: 成人路由一律 404、/api/health 不洩漏敏感模式、安全標頭收緊驗證', async () => {
+  const instance = createSelApp({
+    dbPath: ':memory:',
+    publicOrigin: ORIGIN,
+    providerMode: 'stub',
+    freeTextRetentionEnabled: false,
+    silentLogs: true,
+    sweepIntervalMs: 0,
+  });
+  const server = await new Promise((resolve) => {
+    const s = instance.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const health = await fetch(`${baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    const healthJson = await health.json();
+    assert.deepEqual(healthJson, { ok: true, app: 'withu-sel-kids' });
+    assert.equal('providerMode' in healthJson, false);
+    assert.equal('freeTextRetentionEnabled' in healthJson, false);
+
+    // 驗證收緊安全標頭
+    assert.equal(
+      health.headers.get('permissions-policy'),
+      'microphone=(), camera=(), geolocation=(), payment=()'
+    );
+    const csp = health.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("img-src 'self' data:"));
+    assert.ok(!csp.includes('img-src \'self\' data: blob:'));
+    assert.equal(health.headers.get('x-frame-options'), 'DENY');
+    assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+
+    // 成人路由全數 404
+    const adultRoutes = [
+      '/api/meet',
+      '/api/feed',
+      '/api/push/subscribe',
+      '/api/portrait/me',
+      '/api/rels/list',
+      '/api/auth/cohort',
+    ];
+    for (const r of adultRoutes) {
+      const res = await fetch(`${baseUrl}${r}`);
+      assert.equal(res.status, 404, `成人路由 ${r} 必須回 404`);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    instance.close();
+  }
+});
