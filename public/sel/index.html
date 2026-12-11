@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WithU 情緒與壓力小練習（兒童版）</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header id="student-topbar" class="safety-topbar hidden" role="banner">
+    <div class="safety-topbar-inner">
+      <div class="safety-pills" aria-label="重要安全提醒">
+        <span id="topbar-disclaimer" class="safety-pill safety-pill--ai">這是電腦程式，不是人</span>
+        <span id="topbar-no-real-name" class="safety-pill safety-pill--privacy">請不要寫同學或老師的真實姓名</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="topbar-student-meta" class="topbar-meta"></span>
+        <a class="topbar-link" href="./privacy.html" target="_blank" rel="noopener">隱私與安全說明</a>
+        <button id="btn-logout" type="button" class="btn btn--topbar">登出</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-container" id="main-content">
+    <div id="global-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+    <!-- 初始載入 -->
+    <section id="view-loading" class="card loading-box" aria-live="polite">
+      <p>正在確認登入與課堂狀態，請稍候…</p>
+    </section>
+
+    <!-- 學生登入畫面 -->
+    <section id="view-login" class="card hidden" aria-labelledby="login-heading">
+      <div class="banner banner--info" role="note">
+        <p class="banner-title">開始前先知道兩件事</p>
+        <div>
+          <strong>這是電腦程式，不是人。</strong>練習時，<strong>請不要寫同學或老師的真實姓名</strong>。
+        </div>
+      </div>
+
+      <h1 id="login-heading" class="card-title">WithU 情緒與壓力小練習</h1>
+      <p class="card-subtitle">請拿出老師發給你的「個人登入卡」，輸入班級代碼和 9 碼登入碼。</p>
+
+      <div id="login-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="input-class-code">班級代碼</label>
+          <input
+            id="input-class-code"
+            name="classCode"
+            type="text"
+            class="input"
+            autocomplete="off"
+            inputmode="text"
+            placeholder="例如：601"
+            maxlength="24"
+            required
+          >
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="input-login-code">9 碼個人登入碼</label>
+          <input
+            id="input-login-code"
+            name="loginCode"
+            type="text"
+            class="input input--code"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            placeholder="例如：K7M-9P4-X2Q"
+            maxlength="15"
+            aria-describedby="login-code-hint login-code-live"
+            required
+          >
+          <p id="login-code-hint" class="field-hint">
+            這是登入卡上的 9 個英文與數字（<strong>不是座號，也不是研究代號</strong>）。大小寫都可以，有無連字號「-」都沒關係，且不會出現數字 0、1 或字母 O、I、L。
+          </p>
+          <p id="login-code-live" class="field-hint" aria-live="polite"></p>
+        </div>
+
+        <div class="btn-group">
+          <button id="btn-login-submit" type="submit" class="btn btn--primary">登入開始練習</button>
+          <a class="btn btn--ghost" href="./privacy.html">閱讀隱私與安全說明</a>
+        </div>
+      </form>
+    </section>
+
+    <!-- 學生大廳（提醒卡、角色選擇／中性助手、本週單元與情境） -->
+    <section id="view-lobby" class="hidden" aria-labelledby="lobby-heading">
+      <!-- 未處置 A 級一次提醒卡（不鎖帳號） -->
+      <div id="crisis-reminder-card" class="banner banner--warn hidden" role="status" aria-live="polite">
+        <div class="banner-row">
+          <div>
+            <p id="crisis-reminder-title" class="banner-title">記得找老師聊聊喔</p>
+            <p style="margin: 4px 0 0;">如果你有心事或遇到不舒服的事，老師隨時願意聽你說。你還是可以照常進行今天的練習。</p>
+          </div>
+          <button id="btn-dismiss-reminder" type="button" class="btn btn--secondary btn--sm">我知道了</button>
+        </div>
+      </div>
+
+      <div id="lobby-classroom-closed" class="card hidden">
+        <h1 class="card-title">現在還不是課堂練習時間</h1>
+        <p class="card-subtitle">老師目前尚未開放這個班級的練習時段，請等老師開放後再點下面按鈕檢查。</p>
+        <div class="btn-group">
+          <button id="btn-recheck-classroom" type="button" class="btn btn--primary">重新檢查課堂狀態</button>
+        </div>
+      </div>
+
+      <div id="lobby-start-panel" class="card">
+        <div class="session-header">
+          <div>
+            <h1 id="lobby-heading" class="card-title" style="margin-bottom: 4px;">準備開始今天的練習</h1>
+            <p id="lobby-unit-summary" class="card-subtitle" style="margin-bottom: 0;"></p>
+          </div>
+          <span id="lobby-time-limit-badge" class="badge badge--blue"></span>
+        </div>
+
+        <div id="lobby-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+        <!-- 實驗組角色選擇（對照組完全隱藏此區塊） -->
+        <div id="character-picker-section" class="hidden">
+          <h2 class="section-heading">1. 選一個陪你練習的角色（可隨時更換）</h2>
+          <p class="field-hint" style="margin-bottom: 12px;">每個角色都是電腦程式，只是說話語氣不同，練習題目和步驟都一樣。</p>
+          <div id="character-grid" class="character-grid" role="group" aria-label="選擇練習角色"></div>
+        </div>
+
+        <!-- 對照組固定中性助手（無切換、無分組字詞） -->
+        <div id="neutral-guide-section" class="hidden">
+          <div id="neutral-guide-card" class="neutral-guide-row"></div>
+        </div>
+
+        <!-- 情境選單 -->
+        <div id="scenario-section">
+          <h2 id="scenario-heading" class="section-heading">選擇今天想練習的主題</h2>
+          <div id="scenario-list" class="scenario-list" role="group" aria-label="選擇練習主題"></div>
+        </div>
+
+        <div id="unit-unsupported-box" class="banner banner--info hidden">
+          <p class="banner-title">本單元將於下一階段開放</p>
+          <p style="margin: 0;">目前這個版本開放「單元 1 認識情緒」與「單元 2 調適壓力」，請由老師於教師控制台切換至單元 1 或單元 2。</p>
+        </div>
+
+        <div class="btn-group">
+          <button id="btn-start-session" type="button" class="btn btn--primary">開始這次練習</button>
+          <button id="btn-refresh-lobby" type="button" class="btn btn--ghost">重新整理題目</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 進行中練習畫面（U1 / U2 / 確認題） -->
+    <section id="view-session" class="hidden" aria-labelledby="session-step-title">
+      <div id="session-reminder-card" class="banner banner--warn hidden" role="status" aria-live="polite">
+        <div class="banner-row">
+          <div>
+            <p id="session-reminder-title" class="banner-title">記得找老師聊聊喔</p>
+            <p style="margin: 4px 0 0;">記得有需要時可以隨時找老師聊聊。點完確認後就能繼續完成這堂練習。</p>
+          </div>
+          <button id="btn-dismiss-session-reminder" type="button" class="btn btn--secondary btn--sm">我知道了</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="session-header">
+          <div>
+            <span id="session-unit-badge" class="badge badge--blue"></span>
+            <span id="session-step-counter" class="badge badge--gray"></span>
+          </div>
+          <div class="btn-group">
+            <span id="session-timer-badge" class="badge badge--green" aria-live="off"></span>
+            <button id="btn-leave-early" type="button" class="btn btn--ghost btn--sm">提早結束</button>
+          </div>
+        </div>
+
+        <div class="progress-track" aria-hidden="true">
+          <div id="session-progress-fill" class="progress-fill" style="width: 0%;"></div>
+        </div>
+
+        <div id="session-reload-notice" class="banner banner--info hidden" role="status">
+          <strong>已接續你的練習進度：</strong>系統剛剛重新整理過，沒有保留先前的對話文字，請直接照著下面的步驟繼續完成。
+        </div>
+
+        <div id="session-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+        <!-- AI 角色引導氣泡 -->
+        <div id="ai-bubble" class="ai-bubble">
+          <div id="ai-bubble-avatar" class="avatar-wrap avatar-wrap--sm"></div>
+          <div class="ai-bubble-body">
+            <div class="ai-bubble-header">
+              <span id="ai-bubble-name" class="ai-bubble-name"></span>
+              <span class="badge badge--blue">這是電腦程式，不是人</span>
+            </div>
+            <p id="ai-bubble-text" class="ai-bubble-text"></p>
+          </div>
+        </div>
+
+        <h1 id="session-step-title" class="card-title"></h1>
+        <p id="session-step-prompt" class="card-subtitle"></p>
+
+        <!-- 動態步驟表單容器 -->
+        <div id="step-body"></div>
+      </div>
+    </section>
+
+    <!-- A 級危機停止畫面（無任何輸入框） -->
+    <section id="view-crisis-stop" class="crisis-stop-card hidden" role="alert" aria-labelledby="crisis-stop-heading">
+      <h1 id="crisis-stop-heading" class="crisis-stop-title">請告訴老師</h1>
+      <p class="crisis-stop-text">
+        這個電腦程式已經先停下這次的練習了。如果你剛剛想到讓自己難受、害怕、受傷，或是有人欺負你的事情，<strong>你不用一個人面對，請現在就讓老師知道</strong>。
+      </p>
+      <ol class="crisis-steps-list">
+        <li>現在可以舉手，或走到老師身邊說「老師，我有事想跟你說」。</li>
+        <li>如果暫時說不出口，也可以把這個畫面給老師看。</li>
+        <li>老師會陪你一起想辦法、保護你的安全。</li>
+      </ol>
+      <div class="btn-group" style="justify-content: center;">
+        <button id="btn-crisis-back-home" type="button" class="btn btn--primary">回到首頁／開始新練習</button>
+      </div>
+    </section>
+
+    <!-- 練習完成 / 逾時 / 提早結束畫面 -->
+    <section id="view-ended" class="card hidden" aria-labelledby="ended-heading">
+      <h1 id="ended-heading" class="card-title"></h1>
+      <p id="ended-message" class="card-subtitle"></p>
+      <div class="banner banner--info" role="note">
+        這次練習寫的文字不會被留存下來。如果需要找人聊聊，記得可以找老師或信任的大人喔！
+      </div>
+      <div class="btn-group">
+        <button id="btn-ended-back-home" type="button" class="btn btn--primary">回到首頁</button>
+      </div>
+    </section>
+
+    <footer class="page-footer">
+      <span>WithU 兒童情緒與壓力練習系統（獨立兒童版）</span>
+      <span>
+        <a href="./privacy.html">兒童與家長隱私說明</a>
+      </span>
+    </footer>
+  </main>
+
+  <!-- 提早結束確認彈窗 -->
+  <div id="leave-early-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="leave-modal-title">
+    <div class="modal-dialog">
+      <h2 id="leave-modal-title" class="card-title">確定要提早結束這次練習嗎？</h2>
+      <p class="card-subtitle">提早結束後，這次練習就會先收起來，剛才寫的內容也不會被留存下來。</p>
+      <div class="btn-group">
+        <button id="btn-confirm-leave-early" type="button" class="btn btn--danger">確定提早結束</button>
+        <button id="btn-cancel-leave-early" type="button" class="btn btn--secondary">繼續練習</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
