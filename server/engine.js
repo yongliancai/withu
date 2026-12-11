@@ -13,7 +13,13 @@ import { jsonCall, tts } from './llm.js';
 import { BASE_RULES, personaBlock, contextBlock, TURN_SCHEMA, STAGES } from './prompt.js';
 import { selectMemories, addMemory, correctMemory, forgetMemory, habitsOf, addTold, toldOf, similarity, consolidateMemories, episodesFor } from './memory.js';
 import { buildMealCard, loadTrends } from './ordering.js';
-import { crisisSignal, HELP_CARD } from './safety.js';
+import { crisisSignal, crisisLevel, HELP_CARD } from './safety.js';
+import { planTurn, planBlock } from './planner.js';
+import { reviewReply, stripNarration } from './turncheck.js';
+import { encounterOf, setEncounter, faceBlock, shouldWrap } from './encounter.js';
+import { syncTalkFromTemplate } from './persona.js';
+import { WRITER_CORE, packBlock, writerSchema, bookkeep } from './turnrules.js';
+const WRITER_SCHEMA = writerSchema(TURN_SCHEMA);
 import { taipeiParts, JOBS } from './characters.js';
 import { notify } from './push.js';
 import { mockTurn } from './mock.js';
@@ -49,6 +55,8 @@ export function getPersona(rel) {
     if (p.signature === undefined) p.signature = tf.signature || '';
     p.look = p.look || tf.look;
   }
+  // 人設細節：官方角色的模板在背景補好之後帶進來
+  if (!p.talk?.filled && c.template_id) { const t = syncTalkFromTemplate(c); if (t) p.talk = t; }
   // 對方是夜貓／輪班：一般角色也會晚一點睡
   const owl = !!j(db.prepare('SELECT settings FROM users WHERE id=?').get(rel.user_id)?.settings, {}).nightOwl;
   return { ...p, _owl: owl, _char: c };
@@ -380,14 +388,50 @@ function mealAskedRecently(relId) {
  * One exchange. Either `userText`/`imageMedia` (she sent something) or `trigger` (he reaches out).
  * Returns the list of new message ids.
  */
-export async function runTurn({ user, relId, userText = '', imageMedia = null, trigger = null, triggerKey = null, voiceMoment = false, lateReply = null, notifyUser = false, callMode = false }) {
+// 同一段關係一次只跑一個回合：使用者送訊息、排程的晚回與主動訊息共用這把鎖，
+// 不會兩個回合同時寫回覆（造成重複或交錯的訊息）。排隊等前一個跑完再開始。
+const turnQueue = new Map();
+export const turnBusy = (relId) => turnQueue.has(relId);
+export function runTurn(opts) {
+  const waited = turnQueue.has(opts.relId);
+  const prev = turnQueue.get(opts.relId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => {
+    // 排程發起的回合如果排過隊，表示剛剛才有別的回合：主動訊息這次不傳；晚回只在還有沒回的訊息時才回
+    if (waited && opts.skipIfBusy) return [];
+    if (waited && opts.lateReply) {
+      const lastChar = db.prepare(`SELECT COALESCE(MAX(id),0) m FROM messages WHERE rel_id=? AND sender='char'`).get(opts.relId).m;
+      const pending = db.prepare(`SELECT 1 FROM messages WHERE rel_id=? AND sender='user' AND id>?`).get(opts.relId, lastChar);
+      if (!pending) return [];
+    }
+    return runTurnInner(opts);
+  });
+  turnQueue.set(opts.relId, run);
+  const done = () => { if (turnQueue.get(opts.relId) === run) turnQueue.delete(opts.relId); };
+  run.then(done, done);
+  return run;
+}
+
+async function runTurnInner({ user, relId, userText = '', imageMedia = null, trigger = null, triggerKey = null, voiceMoment = false, lateReply = null, notifyUser = false, callMode = false, crisisLevelPre = null }) {
   let rel = refreshRel(relId);
   if (!rel || rel.status !== 'active') throw new Error('relationship not active');
   const persona = getPersona(rel);
   const before = db.prepare('SELECT MAX(id) m FROM messages WHERE rel_id=?').get(rel.id).m || 0;
 
   const t = taipeiParts();
-  const crisis = !trigger && crisisSignal(userText);
+  // 危機分級（關鍵字＋內容審核）：呼叫端算過就直接用，不重複呼叫；天氣在背景同時查
+  const planning = !trigger && !callMode && !lateReply;
+  // 當面相遇階段：還沒交換聯絡方式，對話用當面的方式進行，2–4 輪後收尾
+  const enc = encounterOf(rel);
+  const face = enc.phase === 'in_person' && !trigger && !callMode && !!enc.card;
+  const faceTurn = face ? enc.faceTurns + 1 : 0;
+  const faceWrap = face && shouldWrap({ turn: faceTurn, userText });
+  if (face) {
+    setEncounter(rel.id, { faceTurns: faceTurn });
+    db.prepare(`UPDATE messages SET card='{"face":true}' WHERE rel_id=? AND sender='user' AND kind='text' AND card IS NULL AND id>(SELECT COALESCE(MAX(id),0) FROM messages WHERE rel_id=? AND sender='char')`).run(rel.id, rel.id);
+  }
+  const worldP = worldContext(persona, rel.id);
+  const level = crisisLevelPre || (!trigger && userText ? await crisisLevel(userText) : 'none');
+  const crisis = !trigger && (crisisSignal(userText) || level === 'high');
   const dueFollowups = db.prepare('SELECT * FROM followups WHERE rel_id=? AND done=0 AND due_at<=? ORDER BY due_at LIMIT 3').all(rel.id, now());
   // 對方說「什麼意思」「聽不懂」：上一句他說得不自然，記成語感回饋（有同意的人才記）
   if (userText && !trigger) { try { detectConfusion(user, rel.id, userText); } catch { /* ignore */ } }
@@ -408,11 +452,20 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
 
   const tier = (crisis || canConfess || triggerKey === 'FIRST' || (rel.stage >= 2 && userText.length > 60) || SAD.test(userText)) ? 'good' : 'cheap';
 
-  const instructions = `${BASE_RULES}\n\n${personaBlock(persona)}`;
+  const instructions = config.splitTurn ? `${WRITER_CORE}\n\n${personaBlock(persona)}` : `${BASE_RULES}\n\n${personaBlock(persona)}`;
   const input = historyInput(rel.id, imageMedia);
   const activity = j(rel.activity);
-  const world = await worldContext(persona, rel.id);
+  const world = await worldP;
   const arc = arcContext(rel.id);
+  // 回合規劃：先決定這一輪要做什麼（分享自己的事、接舊話題、開新話題…），再寫回覆
+  const planP = planning ? planTurn({
+    rel, persona, user, userText, crisis, lowEffort: lowEffortStreak(rel.id), encounter: enc.card ? { reason: enc.card.reason_to_talk, incident: enc.card.incident, face } : null,
+    material: {
+      life: face ? [] : lifeContext(rel.id), arc: face ? null : arc, told: toldOf(rel.id), threads: persona.threads || [],
+      followups: dueFollowups.map(f => f.topic), selfTopics: selfTopicsToday(rel.id).map(x => `${x.topic}（${x.n} 次）`),
+      episodes: episodesFor(rel.id, userText).map(e => e.summary).filter(Boolean),
+    },
+  }) : Promise.resolve(null);
   input.push({ role: 'developer', content: contextBlock({
     taste: tasteOf(rel.user_id),
     userLen: [...String(userText || '').replace(/（[^）]*）/g, '').replace(/\s+/g, '')].length,
@@ -428,26 +481,45 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
     rel, persona, user, memories, worldEvents, otherChars: otherCharsFor(rel), trends: loadTrends(),
     dueFollowups, trigger, crisis, todayMealProposed, mealAsked, loopHint, voiceAllowed, canConfess, loverElsewhere: lover, photoAttached: !!imageMedia,
   }) });
+  const plan = await planP;
+  if (plan) input.push({ role: 'developer', content: planBlock(plan) });
+  if (face) input.push({ role: 'developer', content: faceBlock({ card: enc.card, entry: enc.entry, turn: faceTurn, wrap: faceWrap, persona }) });
+  if (config.splitTurn) {
+    const pb = packBlock({ userText, trigger, face, crisis, imageMedia, activity, outingActive: !!rel.outing_active,
+      mealAllowed: mealAsked || (!todayMealProposed && now() - rel.created_at > 864e5) });
+    if (pb) input.push({ role: 'developer', content: pb });
+  }
+  if (level === 'low' && !crisis) input.push({ role: 'developer', content: '對方的話裡可能有一點低落或傷害自己的念頭（沒有很明確）。先溫柔地接住、關心對方現在的感受，不要開玩笑、不要轉移話題，也不要急著叫對方去求助；如果對方說得更明白，就切換到支持模式。' });
 
   const call = () => jsonCall({
     userId: rel.user_id, kind: trigger ? 'proactive' : 'chat', tier, instructions, input, essential: !!crisis,
-    schema: TURN_SCHEMA, schemaName: 'turn', cacheKey: `persona:${persona._char.id}`,
+    schema: config.splitTurn ? WRITER_SCHEMA : TURN_SCHEMA, schemaName: 'turn', cacheKey: `persona:${persona._char.id}`,
     mock: () => mockTurn({ rel, persona, user, userText, imageMedia, trigger: triggerKey === 'FIRST' ? 'FIRST' : trigger, todayMealProposed, crisis, lateReply }),
   });
   let out = await call();
+  let rewritten = false;
   // 重複偵測：跟他最近說過的話太像就重寫一次
   const rep = findRepeat((out.messages || []).map(m => String(m.text || '')), recentCharTexts(rel.id));
   if (rep) {
     logIssue({ level: 'auto', source: 'llm', message: '角色重複說了類似的話，已自動重寫', detail: { now: rep.now, before: rep.before, trigger: triggerKey }, userId: rel.user_id, relId: rel.id });
     input.push({ role: 'developer', content: `你剛剛想說「${rep.now}」，但這跟你之前說過的「${rep.before}」太像了。換一個說法，或聊新的東西、說新的進展。` });
-    try { out = await call(); } catch { /* keep the first answer */ }
+    try { out = await call(); rewritten = true; } catch { /* keep the first answer */ }
   }
   // 繞圈圈：這次又要講最近一直在講的那件事（例如第四次「我幫你點，等等」）就重寫一次
   const loop = !rep && !trigger && findLoop((out.messages || []).map(m => String(m.text || '')), recentCharWithin(rel.id));
   if (loop) {
     logIssue({ level: 'auto', source: 'llm', message: '角色一直在講同一件事（繞圈圈），已自動重寫', detail: { phrase: loop, trigger: triggerKey }, userId: rel.user_id, relId: rel.id });
     input.push({ role: 'developer', content: `你最近已經好幾次說「${loop}」之類的話，對話一直沒有往前。這次不要再說類似的話：直接給出具體內容或結果、做個決定，或坦白說你做不到。${mealAsked ? '對方在請你幫忙點餐：在 meal 給 2–3 個具體選項，messages 只說一句帶出選項。' : ''}` });
-    try { out = await call(); } catch { /* keep the first answer */ }
+    try { out = await call(); rewritten = true; } catch { /* keep the first answer */ }
+  }
+  // 送出前檢查（一般回覆）：規則層每次都跑，模型層對照最近的對話和這輪的規劃；最多改寫一次
+  // 剛因為重複而重寫過的：只跑不花錢的規則層，規則有抓到問題才請模型改（不再多一次例行檢查）
+  if (planning && !crisis) {
+    const draft = (out.messages || []).map(m => String(m.text || '').trim()).filter(Boolean);
+    if (draft.length) {
+      const fixed = await reviewReply({ rel, persona, user, userText, texts: draft, plan, face, rulesOnly: rewritten });
+      if (fixed.join('\n') !== draft.join('\n')) out.messages = fixed.map(text => ({ text }));
+    }
   }
   // 發送前檢查：主動訊息、晚回的訊息要對得上現在的時間和最近的對話
   if ((trigger || lateReply) && !['FIRST', 'reunion'].includes(triggerKey) && !String(triggerKey || '').startsWith('nudge')) {
@@ -464,6 +536,7 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
   }
 
   // 講電話時：不傳語音檔、貼圖、建議回覆、點餐卡（由通話自己把文字念出來）
+  if (face) { out.voice = false; out.sticker = null; out.meal = null; out.postcard = null; out.activity = null; out.outing = 'none'; out.choice = null; out.goal = null; out.note = null; }
   if (callMode) { out.voice = false; out.sticker = null; out.suggestions = []; out.meal = null; out.choice = null; out.goal = null; out.postcard = null; }
 
   // ---------- apply ----------
@@ -480,7 +553,12 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
       logIssue({ level: 'auto', source: 'llm', message: '角色覺得上一句不妥，自己收回重說', userId: rel.user_id, relId: rel.id });
     }
   }
-  let texts = (out.messages || []).flatMap(m => String(m.text || '').split(/\n+/)).map(x => x.trim()).filter(Boolean).slice(0, 4);
+  let texts = stripNarration((out.messages || []).flatMap(m => String(m.text || '').split(/\n+/)).map(x => x.trim()).filter(Boolean)).slice(0, 4);
+  // 動作描述（＊她把茶葉蛋推過來＊）：當面時變成小小的旁白，傳訊息時拿掉
+  // 模型常把動作寫在句子中間（「＊她笑了一下＊ 你拿吧」），整段抓出來：當面時第一個動作變旁白，其他都拿掉
+  const ACT = /[＊*]\s*([^＊*\n]{1,40}?)\s*[＊*]/g;
+  const actions = [];
+  texts = texts.map(x => x.replace(ACT, (_, a) => { if (face && !actions.length) actions.push(a); return ' '; }).replace(/\s{2,}/g, ' ').trim()).filter(Boolean);
   // 剛認識最多 2 則、朋友最多 3 則（第一次相遇、危機、講電話例外）：超過就保留開頭和最後一則
   const maxB = crisis || callMode || triggerKey === 'FIRST' ? 4 : rel.stage === 0 ? 2 : rel.stage === 1 ? 3 : 4;
   if (texts.length > maxB) texts = [...texts.slice(0, maxB - 1), texts.at(-1)];
@@ -496,7 +574,18 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
     if (media) addMessage(rel, 'char', 'voice', { text: joined, media, proactive: isProactive, reason: triggerKey });
     else texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, proactive: isProactive, reason: triggerKey }));
   } else {
-    texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, proactive: isProactive, reason: triggerKey }));
+    actions.forEach(tx => addMessage(rel, 'system', 'scene', { text: tx, card: { action: true } }));
+    texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, proactive: isProactive, reason: triggerKey, card: face ? { face: true } : null }));
+  }
+  // 當面相遇收尾：交換聯絡方式（依心情認識的人自己決定要不要換）
+  if (faceWrap) {
+    if (enc.entry === 'mood') {
+      addMessage(rel, 'system', 'card', { card: { type: 'exchange', name: persona.name } });
+      setEncounter(rel.id, { phase: 'deciding' });
+    } else {
+      addMessage(rel, 'system', 'scene', { text: '你們交換了 LINE。' });
+      setEncounter(rel.id, { phase: 'chat' });
+    }
   }
 
   // 好感一天最多加 affDailyCap（後台可調）：聊再多，感情也要靠時間慢慢累積
@@ -644,6 +733,10 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
     if (last) db.prepare('UPDATE messages SET suggest=? WHERE id=?').run(JSON.stringify(sugg), last.id);
   }
 
+  // 寫手／記帳員分開時：記憶、好感、跟進、動態等在背景整理，不讓對方多等
+  if (config.splitTurn && (texts.length || out.meal)) {
+    bookkeep({ rel: refreshRel(rel.id), persona, user, apply: (b) => applyBook(refreshRel(rel.id), persona, user, b, { trigger, crisis: crisis || out.crisis }) });
+  }
   maybeSummarize(refreshRel(rel.id)).catch(err => logIssue({ level: 'warn', source: 'llm', message: `對話摘要失敗：${err.message}`, error: err, userId: rel.user_id, relId: rel.id }));
   if (!trigger || lateReply) consolidateMemories(refreshRel(rel.id), persona, user);
   maybeShapePersona(refreshRel(rel.id), persona).catch(err => logIssue({ level: 'warn', source: 'llm', message: `個性整理失敗：${err.message}`, error: err, userId: rel.user_id, relId: rel.id }));
@@ -654,6 +747,53 @@ export async function runTurn({ user, relId, userText = '', imageMedia = null, t
     if (first) notify(user, { name: persona.name, text: first.text, relId: rel.id }).catch(() => {});
   }
   return fresh;
+}
+
+// 背景記帳的結果：和以前一次呼叫時的處理方式相同
+function applyBook(rel, persona, user, b, { trigger, crisis }) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());
+  const gainedToday = rel.aff_day === today ? rel.aff_gain || 0 : 0;
+  let delta = Math.max(-10, Math.min(5, b.affection_delta || 0));
+  if (delta > 0) delta = Math.max(0, Math.min(delta, Math.round(S('affDailyCap') * config.stageSpeed) - gainedToday));
+  const aff = Math.max(0, Math.min(100, rel.affection + delta));
+  const und = Math.max(0, Math.min(100, rel.understanding + Math.max(0, Math.min(3, b.understanding_delta || 0))));
+  db.prepare('UPDATE relationships SET affection=?, understanding=?, aff_day=?, aff_gain=? WHERE id=?').run(aff, und, today, gainedToday + Math.max(0, delta), rel.id);
+  rel.affection = aff; rel.understanding = und;
+  for (const m of b.memories_add || []) addMemory(rel, m.kind, m.content, m.weight);
+  if ((b.memories_add || []).some(m => m.kind === 'style')) updateUserPrefs(rel.user_id, { force: true }).catch(() => {});
+  for (const m of b.memories_correct || []) correctMemory(rel, m.id, m.content);
+  for (const mid of b.memories_forget || []) forgetMemory(rel, mid);
+  for (const f of b.followups || []) {
+    const mins = Math.max(10, Math.min(7 * 24 * 60, f.in_minutes));
+    db.prepare('INSERT INTO followups (rel_id,due_at,topic) VALUES (?,?,?)').run(rel.id, now() + mins * 60000, String(f.topic).slice(0, 120));
+  }
+  if (b.user_busy_until_minutes && !trigger) {
+    const mins = Math.max(10, Math.min(8 * 60, b.user_busy_until_minutes));
+    db.prepare('UPDATE relationships SET user_busy_until=? WHERE id=?').run(now() + mins * 60000, rel.id);
+    if (!(b.followups || []).length) db.prepare('INSERT INTO followups (rel_id,due_at,topic) VALUES (?,?,?)').run(rel.id, now() + (mins + 5) * 60000, '對方剛剛在忙，問對方順不順利、累不累');
+  }
+  if (b.signature) {
+    const c = db.prepare('SELECT persona FROM characters WHERE id=?').get(persona._char.id);
+    const p = j(c.persona, {});
+    if (!p.signature_at || now() - p.signature_at > 20 * 3600e3) { p.signature = b.signature.slice(0, 24); p.signature_at = now(); db.prepare('UPDATE characters SET persona=? WHERE id=?').run(JSON.stringify(p), persona._char.id); }
+  }
+  if (b.life_post) addPost(rel, b.life_post.slice(0, 100), b.life_post_photo);
+  if (b.told) addTold(rel.id, b.told);
+  if (b.self_topic) addSelfTopic(rel.id, b.self_topic);
+  if (b.note && !crisis) {
+    const t = b.note.trim().slice(0, 40);
+    if (t && !db.prepare('SELECT 1 FROM notes WHERE rel_id=? AND text=?').get(rel.id, t)) {
+      db.prepare('INSERT INTO notes (rel_id,author,text,created_at) VALUES (?,?,?,?)').run(rel.id, 'char', t, now());
+      addMessage(rel, 'system', 'card', { card: { type: 'note', text: t } });
+    }
+  }
+  if (b.status_line) db.prepare('UPDATE relationships SET status_line=?, status_line_at=? WHERE id=?').run(b.status_line.slice(0, 40), now(), rel.id);
+  if (b.place_name) {
+    const recentPhoto = db.prepare(`SELECT id FROM story WHERE rel_id=? AND type='photo' AND place IS NULL AND created_at>? ORDER BY id DESC LIMIT 1`).get(rel.id, now() - 45 * 60000);
+    if (recentPhoto) db.prepare('UPDATE story SET place=? WHERE id=?').run(b.place_name.slice(0, 40), recentPhoto.id);
+  }
+  if (b.milestone && rel.stage >= 1) milestone(rel, b.milestone.slice(0, 40));
+  if (!crisis) evaluateStage(rel, persona, user, { relationship_event: 'none' });
 }
 
 // ---------- 一起做點什麼 ----------

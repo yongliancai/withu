@@ -23,10 +23,13 @@ import { JOBS, ARCHETYPES, PROACTIVITY, VOICES, SCENARIOS, AVATAR_HUES, charStat
 import { STAGES } from './prompt.js';
 import { id, runTurn, addMessage, getPersona, endRelationship, addStory, ta, startActivity, endActivity, STICKERS, milestone } from './engine.js';
 import { presenceOf, replyDelayMs } from './presence.js';
-import { crisisSignal } from './safety.js';
+import { crisisSignal, crisisLevel } from './safety.js';
 import { episodesList } from './memory.js';
 import { topicsFor, GAMES, ACTIVITIES, LEAD_REASON, EMOTIONS, pokeReason , EMOTION_GROUPS, BODY_FEELINGS, DIRECTIONS, candidateWords, unsureReason} from './topics.js';
 import { seedOfficial, meet, sharePreview, publishShare, cleanupOrphans } from './meet.js';
+import { encounterOf, setEncounter, makeEncounterCard, OPENINGS } from './encounter.js';
+import { backfillTemplates } from './persona.js';
+import { sceneArtFile } from './sceneart.js';
 import { startScheduler, tick } from './scheduler.js';
 import { pushEnabled } from './push.js';
 import { adminStats } from './admin.js';
@@ -50,6 +53,8 @@ app.use(cookieParser());
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 seedOfficial();
+// 人設細節（行為模組 J）：官方角色缺的喜好、煩惱、禁區在背景補，每 10 分鐘補一批，補完就停
+{ const run = () => backfillTemplates(10).then(n => { if (n > 0) setTimeout(run, 10 * 60000); }).catch(() => {}); setTimeout(run, 30000); }
 cleanupOrphans();
 setInterval(cleanupOrphans, 10 * 60000);
 
@@ -73,6 +78,10 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch(e => {
   if (e?.code === 'budget_paused') return res.status(503).json({ error: '伴旅暫時休息中，晚一點再試一次。' });
   logIssue({ source: 'server', message: `${req.method} ${req.route?.path || req.path}：${e.message}`, error: e,
     detail: { path: req.originalUrl.replace(/[?].*/, '') }, userId: req.user?.id, relId: req.params?.id });
+  // AI 回應逾時或連線中斷：請使用者再試一次（訊息已經存好，不會不見）
+  if (/Timeout|APIConnection/i.test(e?.name || e?.constructor?.name || '') || /timed out/i.test(e?.message || '')) {
+    return res.status(503).json({ error: '對方現在有點忙，等一下再試一次。' });
+  }
   if (e?.status === 429 || e?.code === 'credit_balance_exhausted') {
     return res.status(503).json({ error: e?.code === 'credit_balance_exhausted' || e?.type === 'insufficient_quota'
       ? '對方現在沒辦法回覆（AI 服務額度不足），請稍後再試。' : '對方現在有點忙，等一下再試一次。' });
@@ -141,7 +150,7 @@ app.get('/api/me', auth, (req, res) => {
 app.patch('/api/me', auth, (req, res) => {
   const b = req.body || {};
   const settings = { ...j(req.user.settings, {}), ...(b.settings || {}) };
-  const allowed = ['dailyCap', 'proactiveLevel', 'dndStart', 'dndEnd', 'notifyPreview', 'lunchAt', 'dinnerAt', 'discreetNames', 'portraitStyle', 'showSuggestions', 'realisticDelay', 'notifyAsked', 'appTheme', 'nightOwl', 'customMoods', 'tourDone', 'roomTourDone', 'seenNews', 'feedbackConsent', 'chatTaste'];
+  const allowed = ['dailyCap', 'proactiveLevel', 'dndStart', 'dndEnd', 'notifyPreview', 'lunchAt', 'dinnerAt', 'discreetNames', 'portraitStyle', 'showSuggestions', 'realisticDelay', 'notifyAsked', 'appTheme', 'nightOwl', 'customMoods', 'tourDone', 'roomTourDone', 'seenNews', 'feedbackConsent', 'chatTaste', 'tips'];
   for (const k of Object.keys(settings)) if (!allowed.includes(k)) delete settings[k];
   if (settings.chatTaste) { // 聊天口味：只收三個欄位的固定選項
     const t = settings.chatTaste || {}, ok = { length: ['short', 'mid', 'long'], warm: ['slow', 'mid', 'fast'], lead: ['him', 'turns', 'me'] };
@@ -226,7 +235,17 @@ import { execSync } from 'node:child_process';
 const APP_VERSION = (() => { try { return execSync('git rev-parse --short HEAD', { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { return String(Date.now()); } })();
 app.get('/api/version', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ v: APP_VERSION }); });
 
-app.get('/api/meta', (req, res) => res.json({ jobs: JOBS, archetypes: ARCHETYPES, proactivity: PROACTIVITY, voices: VOICES, scenarios: SCENARIOS, hues: AVATAR_HUES, stages: STAGES, moods: MOODS, categories: CATEGORIES, emotions: EMOTIONS, emotionGroups: EMOTION_GROUPS, bodyFeelings: BODY_FEELINGS, directions: DIRECTIONS }));
+app.get('/api/meta', (req, res) => res.json({ jobs: JOBS, archetypes: ARCHETYPES, proactivity: PROACTIVITY, voices: VOICES, scenarios: SCENARIOS, hues: AVATAR_HUES, stages: STAGES, moods: MOODS, categories: CATEGORIES, emotions: EMOTIONS, emotionGroups: EMOTION_GROUPS, bodyFeelings: BODY_FEELINGS, directions: DIRECTIONS,
+  openings: Object.fromEntries(Object.entries(OPENINGS).map(([k, v]) => [k, v.label])) }));
+
+// 開頭偏好：哪種開頭後來聊得最久（每段關係使用者傳了幾則），推薦當預設；資料不夠就用上次選的
+app.get('/api/opening-pref', auth, (req, res) => {
+  const rows = db.prepare(`SELECT json_extract(scenario,'$.opening') o, user_msg_count n, created_at FROM relationships WHERE user_id=? AND json_extract(scenario,'$.opening') IS NOT NULL ORDER BY created_at DESC`).all(req.user.id);
+  const by = {};
+  for (const r of rows) (by[r.o] ||= []).push(r.n);
+  const scored = Object.entries(by).filter(([, ns]) => ns.length >= 2).map(([o, ns]) => [o, ns.reduce((a, b) => a + b, 0) / ns.length]).sort((a, b) => b[1] - a[1]);
+  res.json({ recommended: scored[0]?.[0] || rows[0]?.o || 'him', basis: scored.length ? 'longest' : rows.length ? 'last' : 'default' });
+});
 
 const publicFrame = (f) => ({ name: f.name, gender: f.gender, age: f.age, nationality: f.nationality, jobLabel: f.jobLabel, job: f.job,
   archetype: f.archetype, archetypeLabel: ARCHETYPES[f.archetype]?.label, look: f.look, proactivity: f.proactivity, appearance: f.appearance,
@@ -329,6 +348,7 @@ function relSummary(rel) {
     last: last ? { text: last.retracted ? (last.sender === 'user' ? '你已收回訊息' : '已收回訊息') : last.kind === 'voice' ? '［語音訊息］' : last.kind === 'photo' ? '［照片］' : last.kind === 'sticker' ? '［貼圖］' : last.text, at: last.created_at, sender: last.sender } : null,
     unread, endedAt: rel.ended_at, createdAt: rel.created_at,
     scenarioId: (() => { const sc = j(rel.scenario, {}); return sc.id || SCENARIOS.find(x => x.label === sc.label)?.id || null; })(),
+    phase: j(rel.scenario, {}).phase || 'chat', entry: j(rel.scenario, {}).entry || null, sceneArt: j(rel.scenario, {}).art || null, sceneFx: j(rel.scenario, {}).fx || '',
   };
 }
 
@@ -361,6 +381,7 @@ const busyRels = new Set();
 app.post('/api/rels/:id/messages', auth, upload.fields([{ name: 'photo', maxCount: 1 }, { name: 'voice', maxCount: 1 }]), wrap(async (req, res) => {
   const rel = ownRel(req, res); if (!rel) return;
   if (rel.status !== 'active') return res.status(400).json({ error: '這段關係已經結束了' });
+  { const ph = j(rel.scenario, {}).phase; if (ph === 'deciding' || ph === 'parted') return res.status(400).json({ error: '你們還沒交換聯絡方式' }); }
   const quiet = req.body?.quiet === true || req.body?.quiet === '1';
   if (!quiet && busyRels.has(rel.id)) return res.status(429).json({ error: `${ta(getPersona(rel))}還在回上一則` });
   if (!quiet) busyRels.add(rel.id);
@@ -403,7 +424,7 @@ app.post('/api/rels/:id/messages', auth, upload.fields([{ name: 'photo', maxCoun
     }
     const out = await replyOrDefer(req.user, rel, { userText: text, imageMedia });
     const rows = db.prepare('SELECT * FROM messages WHERE rel_id=? AND id>? ORDER BY id').all(rel.id, before);
-    res.json({ messages: rows.map(msgOut), ...out });
+    res.json({ messages: rows.map(msgOut), ...out, phase: j(db.prepare('SELECT scenario FROM relationships WHERE id=?').get(rel.id)?.scenario, {}).phase || 'chat' });
   } finally {
     if (!quiet) busyRels.delete(rel.id);
   }
@@ -425,7 +446,7 @@ app.post('/api/rels/:id/reply', auth, wrap(async (req, res) => {
     const imageMedia = pend.filter(m => m.kind === 'photo' && m.media).at(-1)?.media || null;
     const out = await replyOrDefer(req.user, rel, { userText, imageMedia });
     const rows = db.prepare(`SELECT * FROM messages WHERE rel_id=? AND id>? AND (sender!='user' OR id<=?) ORDER BY id`).all(rel.id, since, upto);
-    res.json({ messages: rows.map(msgOut), ...out });
+    res.json({ messages: rows.map(msgOut), ...out, phase: j(db.prepare('SELECT scenario FROM relationships WHERE id=?').get(rel.id)?.scenario, {}).phase || 'chat' });
   } finally {
     busyRels.delete(rel.id);
   }
@@ -449,7 +470,9 @@ async function replyOrDefer(user, rel, { userText = '', imageMedia = null, trigg
   const fresh = db.prepare('SELECT * FROM relationships WHERE id=?').get(rel.id);
   const persona = getPersona(fresh);
   const settings = j(user.settings, {});
-  const crisis = crisisSignal(userText);
+  // 危機分級只算一次（關鍵字＋內容審核），之後「要不要馬上回、算不算每日上限、預算暫停」都用同一個結果
+  const level = userText && !trigger ? await crisisLevel(userText) : 'none';
+  const crisis = crisisSignal(userText) || level === 'high';
   // 超過預算、暫停中：一天只提醒一次（危機訊息照常回）
   if (!crisis && budgetPaused()) {
     const day = taipeiDay();
@@ -476,19 +499,54 @@ async function replyOrDefer(user, rel, { userText = '', imageMedia = null, trigg
       } else db.prepare('UPDATE daily_use SET photos=photos+1 WHERE user_id=? AND day=?').run(user.id, use.day);
     }
   }
-  if (fresh.pending_reply_at && !crisisSignal(userText)) return { pending: { at: fresh.pending_reply_at, presence: presenceOf(fresh, persona) } };
-  const delay = replyDelayMs(fresh, persona, { crisis: crisisSignal(userText), settings });
+  if (fresh.pending_reply_at && !crisis) return { pending: { at: fresh.pending_reply_at, presence: presenceOf(fresh, persona) } };
+  const delay = replyDelayMs(fresh, persona, { crisis, settings });
   if (delay > 50000) {
     const at = now() + delay;
     db.prepare('UPDATE relationships SET pending_reply_at=? WHERE id=?').run(at, rel.id);
     if (trigger) db.prepare('INSERT INTO followups (rel_id,due_at,topic) VALUES (?,?,?)').run(rel.id, at, trigger.slice(0, 120));
     return { pending: { at, presence: presenceOf(fresh, persona) } };
   }
-  await runTurn({ user, relId: rel.id, userText, imageMedia, trigger, triggerKey });
+  await runTurn({ user, relId: rel.id, userText, imageMedia, trigger, triggerKey, crisisLevelPre: level });
   return {};
 }
 
 // 記事本：你們一起的約定與清單
+// 依心情認識：當面聊完後，由使用者決定要不要交換 LINE
+app.post('/api/rels/:id/exchange', auth, wrap(async (req, res) => {
+  const rel = ownRel(req, res); if (!rel) return;
+  const enc = encounterOf(rel);
+  if (enc.phase !== 'deciding') return res.status(400).json({ error: '現在不用決定這個' });
+  const accept = !!req.body?.accept;
+  db.prepare(`UPDATE messages SET card=json_set(card, '$.done', ?) WHERE rel_id=? AND kind='card' AND card LIKE '%"type":"exchange"%'`).run(accept ? 'yes' : 'no', rel.id);
+  if (accept) {
+    addMessage(rel, 'system', 'scene', { text: '你們交換了 LINE。' });
+    setEncounter(rel.id, { phase: 'chat' });
+  } else {
+    addMessage(rel, 'system', 'scene', { text: `你們沒有交換聯絡方式，各自離開了。也許哪天還會在那裡遇到${ta(getPersona(rel))}。` });
+    setEncounter(rel.id, { phase: 'parted' });
+  }
+  logEvent(req.user.id, 'exchange', { rel: rel.id, accept });
+  res.json({ ok: true });
+}));
+
+// 沒交換聯絡方式的人：再去那裡看看，可能會再遇到
+app.post('/api/rels/:id/reencounter', auth, wrap(async (req, res) => {
+  const rel = ownRel(req, res); if (!rel) return;
+  const enc = encounterOf(rel);
+  if (enc.phase !== 'parted') return res.status(400).json({ error: '現在不能這樣做' });
+  const persona = getPersona(rel);
+  const card = await makeEncounterCard({ userId: req.user.id, frame: persona, label: `${enc.sc.label || '上次的地方'}（你們之前在這裡見過一次，這次又遇到）`, roles: '', scene: enc.sc, entry: 'mood', opening: 'him', startFriend: false });
+  addMessage(rel, 'system', 'scene', { text: card.narration });
+  setEncounter(rel.id, { phase: 'in_person', faceTurns: 0, card: { incident: card.incident, reason_type: card.reason_type, reason_to_talk: card.reason_to_talk, contact_exchange: card.contact_exchange } });
+  let lastId = null;
+  if (card.action) addMessage(rel, 'system', 'scene', { text: card.action, card: { action: true } });
+  for (const line of card.opener) lastId = addMessage(rel, 'char', 'text', { text: line, card: { face: true }, reason: 'reencounter' });
+  if (lastId && card.suggestions?.length) db.prepare('UPDATE messages SET suggest=? WHERE id=?').run(JSON.stringify(card.suggestions), lastId);
+  logEvent(req.user.id, 'reencounter', { rel: rel.id });
+  res.json({ ok: true });
+}));
+
 app.get('/api/rels/:id/notes', auth, (req, res) => {
   const rel = ownRel(req, res); if (!rel) return;
   res.json(db.prepare('SELECT id, author, text, done, created_at at FROM notes WHERE rel_id=? ORDER BY done, id DESC').all(rel.id));
@@ -691,7 +749,7 @@ app.post('/api/rels/:id/nudge', auth, wrap(async (req, res) => {
     const out = await replyOrDefer(req.user, rel, { trigger: reason, triggerKey: `nudge_${kind}` });
     if (act && !out.pending) startActivity(db.prepare('SELECT * FROM relationships WHERE id=?').get(rel.id), persona, act);
     const rows = db.prepare('SELECT * FROM messages WHERE rel_id=? AND id>? ORDER BY id').all(rel.id, before);
-    res.json({ messages: rows.map(msgOut), ...out });
+    res.json({ messages: rows.map(msgOut), ...out, phase: j(db.prepare('SELECT scenario FROM relationships WHERE id=?').get(rel.id)?.scenario, {}).phase || 'chat' });
   } finally { busyRels.delete(rel.id); }
 }));
 
@@ -803,7 +861,7 @@ app.post('/api/rels/:id/poke', auth, wrap(async (req, res) => {
     logEvent(req.user.id, 'poke', { rel: rel.id, emotion: e.id, count, ...(e.id === 'unsure' ? { level: cardExtra.level, dir: cardExtra.dir, picked: !!cardExtra.word } : {}) });
     const out = await replyOrDefer(req.user, rel, { trigger: reason || pokeReason(e, count), triggerKey: 'nudge_poke' });
     const rows = db.prepare('SELECT * FROM messages WHERE rel_id=? AND id>? ORDER BY id').all(rel.id, before);
-    res.json({ messages: rows.map(msgOut), ...out });
+    res.json({ messages: rows.map(msgOut), ...out, phase: j(db.prepare('SELECT scenario FROM relationships WHERE id=?').get(rel.id)?.scenario, {}).phase || 'chat' });
   } finally { busyRels.delete(rel.id); }
 }));
 
@@ -1130,6 +1188,13 @@ process.on('uncaughtException', (e) => logIssue({ source: 'server', message: `�
 
 // ---------- static PWA ----------
 const pub = path.join(__dirname, '..', 'public');
+// 前導劇情的場景插圖（第一次有人看時才從圖庫抓下來存好）
+app.get('/scene-art/:key', wrap(async (req, res) => {
+  const f = await sceneArtFile(String(req.params.key).replace(/\.webp$/, ''));
+  if (!f) return res.status(404).end();
+  res.set('Cache-Control', 'public, max-age=2592000');
+  res.type('image/webp').sendFile(f);
+}));
 app.use('/lib', express.static(LIB_DIR, { maxAge: '30d' }));
 app.use(express.static(pub, {
   setHeaders(res, p) {
