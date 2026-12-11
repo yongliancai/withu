@@ -1,0 +1,335 @@
+{
+  "configVersion": "example-20261211-v0",
+  "researchDefVersion": "research_def_v1",
+  "contentOrigin": "placeholder_example",
+  "disclaimerText": "這是電腦程式，不是人",
+  "crisisStopText": "請告訴老師",
+  "crisisReminderText": "記得找老師聊聊喔",
+  "characters": [
+    {
+      "id": "neutral",
+      "name": "學習助手",
+      "modeScope": "neutral_assistant",
+      "illustrationAsset": "assets/characters/neutral.png",
+      "toneLabel": "平實中性",
+      "tonePromptRule": "使用簡潔、清楚、客觀、平實的教學提問語氣，句子長度適中，不加誇張表情語氣詞，不表達個人感受，不以朋友身分互動。"
+    },
+    {
+      "id": "gentle_listener",
+      "name": "暖暖小雲",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/gentle_listener.png",
+      "toneLabel": "溫柔傾聽",
+      "tonePromptRule": "使用柔和、放慢節奏、先簡短複述重點再溫和提問的語氣，用詞親切好懂，但絕不使用第一人稱感受或宣稱交友。"
+    },
+    {
+      "id": "humorous_light",
+      "name": "泡泡小蛙",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/humorous_light.png",
+      "toneLabel": "幽默輕鬆",
+      "tonePromptRule": "使用輕鬆明快、偶爾帶點生活比喻的引導語氣，讓提問不顯得嚴肅，但保持尊重不取笑、不表達個人感受、不以朋友自稱。"
+    },
+    {
+      "id": "calm_analyst",
+      "name": "藍圖貓頭鷹",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/calm_analyst.png",
+      "toneLabel": "冷靜分析",
+      "tonePromptRule": "使用條理分明、一步步拆解線索的引導語氣，幫助整理事件、感受與選項之間的關聯，不表達個人感受，不以朋友自稱。"
+    },
+    {
+      "id": "energetic_cheer",
+      "name": "閃亮小太陽",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/energetic_cheer.png",
+      "toneLabel": "熱血打氣",
+      "tonePromptRule": "使用有精神、正向鼓勵思考嘗試的簡短語氣，肯定完成練習步驟的投入，但絕不使用第一人稱感受或宣稱成為朋友。"
+    },
+    {
+      "id": "curious_asker",
+      "name": "放大鏡小狐",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/curious_asker.png",
+      "toneLabel": "好奇提問",
+      "tonePromptRule": "使用探索線索般的提問語氣，引導多看一個角度或細節，提問簡短明確，不表達個人感受，不以朋友或同伴身分自稱。"
+    },
+    {
+      "id": "quiet_companion",
+      "name": "靜靜小樹",
+      "modeScope": "character_choice",
+      "illustrationAsset": "assets/characters/quiet_companion.png",
+      "toneLabel": "安靜陪伴",
+      "tonePromptRule": "使用安靜、精簡、不催促的短句引導，留出清楚的思考提示與空白感，絕不宣稱有個人感受或建立真實人際陪伴關係。"
+    }
+  ],
+  "emotionWordBank": [
+    { "id": "E001", "label": "開心", "inCore30": true },
+    { "id": "E002", "label": "興奮", "inCore30": true },
+    { "id": "E003", "label": "期待", "inCore30": true },
+    { "id": "E004", "label": "安心", "inCore30": true },
+    { "id": "E005", "label": "平靜", "inCore30": true },
+    { "id": "E006", "label": "滿足", "inCore30": true },
+    { "id": "E007", "label": "驕傲", "inCore30": true },
+    { "id": "E008", "label": "感謝", "inCore30": true },
+    { "id": "E009", "label": "驚訝", "inCore30": true },
+    { "id": "E010", "label": "好奇", "inCore30": true },
+    { "id": "E011", "label": "生氣", "inCore30": true },
+    { "id": "E012", "label": "煩躁", "inCore30": true },
+    { "id": "E013", "label": "不甘心", "inCore30": true },
+    { "id": "E014", "label": "委屈", "inCore30": true },
+    { "id": "E015", "label": "難過", "inCore30": true },
+    { "id": "E016", "label": "失望", "inCore30": true },
+    { "id": "E017", "label": "孤單", "inCore30": true },
+    { "id": "E018", "label": "無助", "inCore30": true },
+    { "id": "E019", "label": "緊張", "inCore30": true },
+    { "id": "E020", "label": "擔心", "inCore30": true },
+    { "id": "E021", "label": "害怕", "inCore30": true },
+    { "id": "E022", "label": "著急", "inCore30": true },
+    { "id": "E023", "label": "困惑", "inCore30": true },
+    { "id": "E024", "label": "尷尬", "inCore30": true },
+    { "id": "E025", "label": "害羞", "inCore30": true },
+    { "id": "E026", "label": "愧疚", "inCore30": true },
+    { "id": "E027", "label": "挫折", "inCore30": true },
+    { "id": "E028", "label": "嫉妒", "inCore30": true },
+    { "id": "E029", "label": "無聊", "inCore30": true },
+    { "id": "E030", "label": "疲累", "inCore30": true },
+    { "id": "E031", "label": "快樂", "inCore30": false },
+    { "id": "E032", "label": "高興", "inCore30": false },
+    { "id": "E033", "label": "輕鬆", "inCore30": false },
+    { "id": "E034", "label": "踏實", "inCore30": false },
+    { "id": "E035", "label": "感動", "inCore30": false },
+    { "id": "E036", "label": "佩服", "inCore30": false },
+    { "id": "E037", "label": "有自信", "inCore30": false },
+    { "id": "E038", "label": "放心", "inCore30": false },
+    { "id": "E039", "label": "溫暖", "inCore30": false },
+    { "id": "E040", "label": "舒暢", "inCore30": false },
+    { "id": "E041", "label": "憤怒", "inCore30": false },
+    { "id": "E042", "label": "火大", "inCore30": false },
+    { "id": "E043", "label": "不耐煩", "inCore30": false },
+    { "id": "E044", "label": "氣餒", "inCore30": false },
+    { "id": "E045", "label": "沮喪", "inCore30": false },
+    { "id": "E046", "label": "失落", "inCore30": false },
+    { "id": "E047", "label": "傷心", "inCore30": false },
+    { "id": "E048", "label": "心酸", "inCore30": false },
+    { "id": "E049", "label": "寂寞", "inCore30": false },
+    { "id": "E050", "label": "焦慮", "inCore30": false },
+    { "id": "E051", "label": "不安", "inCore30": false },
+    { "id": "E052", "label": "慌張", "inCore30": false },
+    { "id": "E053", "label": "驚慌", "inCore30": false },
+    { "id": "E054", "label": "猶豫", "inCore30": false },
+    { "id": "E055", "label": "懊惱", "inCore30": false },
+    { "id": "E056", "label": "後悔", "inCore30": false },
+    { "id": "E057", "label": "心虛", "inCore30": false },
+    { "id": "E058", "label": "羨慕", "inCore30": false },
+    { "id": "E059", "label": "無奈", "inCore30": false },
+    { "id": "E060", "label": "壓力大", "inCore30": false }
+  ],
+  "unit1": {
+    "scenarios": [
+      {
+        "id": "u1_s1",
+        "label": "分組報告意見不合",
+        "promptHint": "想想看最近一次和小組同學討論想法不一樣時，發生了什麼事？",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u1_s2",
+        "label": "考試或比賽結果和預期不同",
+        "promptHint": "回想一次努力準備後，看到成績或比賽結果的那一刻發生了什麼事？",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u1_s3",
+        "label": "在家裡被催促或誤會",
+        "promptHint": "想想看在家裡被提醒做功課、收東西或被誤會時，當時的情況是什麼？",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u1_s4",
+        "label": "上台發表或被點名回答",
+        "promptHint": "回想一次要站起來發表想法或上台報告之前，現場發生了什麼事？",
+        "enabledByDefault": true
+      }
+    ],
+    "bodyFeelings": [
+      { "id": "bf_chest", "label": "胸口悶悶的" },
+      { "id": "bf_stomach", "label": "肚子怪怪的或緊緊的" },
+      { "id": "bf_heartbeat", "label": "心跳變快" },
+      { "id": "bf_shoulder", "label": "肩膀或拳頭繃緊" },
+      { "id": "bf_face_hot", "label": "臉或耳朵發熱" },
+      { "id": "bf_head_tight", "label": "頭脹脹的或想不下去" },
+      { "id": "bf_hands_sweat", "label": "手心冒汗或發抖" },
+      { "id": "bf_light_relaxed", "label": "身體覺得輕鬆有精神" }
+    ]
+  },
+  "unit2": {
+    "scenarios": [
+      {
+        "id": "u2_s1",
+        "label": "段考與作業同時來臨",
+        "promptHint": "描述一下最近功課、考試或複習進度讓你覺得最有壓力的部分。",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u2_s2",
+        "label": "擔心和朋友相處出狀況",
+        "promptHint": "描述一下最近和朋友、同學互動時，讓你一直放在心上的煩惱。",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u2_s3",
+        "label": "家裡對成績或時間的期待",
+        "promptHint": "描述一下最近家裡的安排或期待，讓你覺得喘不過氣的地方。",
+        "enabledByDefault": true
+      },
+      {
+        "id": "u2_s4",
+        "label": "對自己表現要求很高",
+        "promptHint": "描述一下最近你很想把某件事做好，卻擔心做不到時的想法。",
+        "enabledByDefault": true
+      }
+    ],
+    "copingMethods": [
+      {
+        "id": "cm_deep_breath",
+        "label": "慢速腹式深呼吸",
+        "shortDesc": "吸氣 4 秒、吐氣 6 秒，重複 3 到 5 次讓身體先冷靜。"
+      },
+      {
+        "id": "cm_chunk_task",
+        "label": "把大任務拆成小步驟",
+        "shortDesc": "把要做的事寫成 3 個小步驟，先完成最容易的第一步。"
+      },
+      {
+        "id": "cm_plan_next_step",
+        "label": "排定 15 分鐘專心時段",
+        "shortDesc": "先決定現在只做 15 分鐘，時間到再檢查進度。"
+      },
+      {
+        "id": "cm_short_break",
+        "label": "暫停 5 分鐘轉換狀態",
+        "shortDesc": "站起來喝口水、看看遠方或伸展一下，再回到座位。"
+      },
+      {
+        "id": "cm_talk_calmly",
+        "label": "找對象和平說出想法",
+        "shortDesc": "用「我感覺…我希望…」的方式，冷靜說出自己在意的事。"
+      },
+      {
+        "id": "cm_ask_help",
+        "label": "向老師或信任的大人求助",
+        "shortDesc": "把卡住的地方具體說出來，請大人一起想辦法。"
+      },
+      {
+        "id": "cm_write_down",
+        "label": "把擔心的事寫在紙上",
+        "shortDesc": "先寫下卡在腦袋裡的想法，再圈出現在能控制的一件事。"
+      },
+      {
+        "id": "cm_stretch_walk",
+        "label": "伸展或散步動一動",
+        "shortDesc": "花幾分鐘走動或伸展肩膀，幫緊繃的身體釋放壓力。"
+      },
+      {
+        "id": "cm_self_encourage",
+        "label": "對自己說一句務實的鼓勵",
+        "shortDesc": "把「我一定會搞砸」改寫成「我可以一步一步試試看」。"
+      },
+      {
+        "id": "cm_change_view",
+        "label": "換個角度看這次經驗",
+        "shortDesc": "想想如果好朋友遇到一樣的事，你會給他什麼建議。"
+      }
+    ],
+    "categoryMethodMap": {
+      "schoolwork": ["cm_chunk_task", "cm_plan_next_step", "cm_ask_help"],
+      "peer": ["cm_deep_breath", "cm_talk_calmly", "cm_ask_help"],
+      "family": ["cm_deep_breath", "cm_talk_calmly", "cm_write_down"],
+      "self": ["cm_self_encourage", "cm_change_view", "cm_write_down"],
+      "other": ["cm_deep_breath", "cm_short_break", "cm_stretch_walk"]
+    }
+  },
+  "unit3": {
+    "items": [
+      {
+        "itemCode": "U3_EX_01",
+        "title": "忘記帶分組海報的小宇",
+        "storyText": "自然課要上台報告，小宇負責保管組裡畫好的海報，但到了教室才發現放在家裡忘記帶來。組員阿哲皺著眉頭說：「現在怎麼辦，我們剛剛才要上台耶。」小宇低著頭把鉛筆盒收了又開，一直沒有說話。",
+        "characterNames": ["小宇", "阿哲"],
+        "enabledByDefault": true
+      },
+      {
+        "itemCode": "U3_EX_02",
+        "title": "沒被選進接力名單的小晴",
+        "storyText": "運動會大隊接力名單公布後，練習得很認真的小晴沒有在名單上，反而是同桌的小安被選上了。下課時大家都在討論棒次，小晴默默把聯絡簿收進書包，獨自走到走廊窗邊看操場。",
+        "characterNames": ["小晴", "小安"],
+        "enabledByDefault": true
+      },
+      {
+        "itemCode": "U3_EX_03",
+        "title": "打掃分工被誤會的阿翔",
+        "storyText": "午休前大家趕著收尾打掃，阿翔先去倒垃圾，回來時發現黑板還沒擦完。衛生股長小琳以為阿翔偷溜去玩，大聲說：「怎麼每次都等別人收尾！」阿翔愣了一下，臉漲紅了，把垃圾桶放回角落。",
+        "characterNames": ["阿翔", "小琳"],
+        "enabledByDefault": true
+      }
+    ]
+  },
+  "unit4": {
+    "items": [
+      {
+        "itemCode": "U4_EX_01",
+        "category": "invite",
+        "title": "邀請剛轉來的同學一起玩",
+        "scenarioText": "下課時你發現剛轉來班上的小凱一個人坐在座位上看窗外，你和幾位同學正準備去操場玩躲避球，想邀請小凱一起加入。你會怎麼對小凱說？",
+        "characterNames": ["小凱"],
+        "rubricPoints": [
+          "清楚說出邀請的活動與時間",
+          "語氣友善尊重，不強迫對方答應",
+          "保留讓對方選擇或提問的空間"
+        ],
+        "enabledByDefault": true
+      },
+      {
+        "itemCode": "U4_EX_02",
+        "category": "refuse",
+        "title": "婉拒借抄作業的請求",
+        "scenarioText": "早自習時，平時交情不錯的小豪急著問你能不能把數學作業借他直接抄完，因為他昨天忘記寫。你想拒絕借抄，但也不想直接吵架。你會怎麼對小豪說？",
+        "characterNames": ["小豪"],
+        "rubricPoints": [
+          "清楚表達不能直接借抄的立場",
+          "語氣禮貌不指責或諷刺對方",
+          "可提出替代幫忙方式（例如講解一題）"
+        ],
+        "enabledByDefault": true
+      },
+      {
+        "itemCode": "U4_EX_03",
+        "category": "apologize",
+        "title": "不小心弄倒同學作品後道歉",
+        "scenarioText": "美勞課收拾材料時，你轉身太快不小心撞倒了小芸剛黏好的紙模型，其中一角脫落了。小芸看起來很著急。你會怎麼對小芸說？",
+        "characterNames": ["小芸"],
+        "rubricPoints": [
+          "坦承自己的疏忽並真誠道歉",
+          "關照對方的感受與作品狀況",
+          "提出具體可行的補救或協助做法"
+        ],
+        "enabledByDefault": true
+      },
+      {
+        "itemCode": "U4_EX_04",
+        "category": "reconcile",
+        "title": "意見不合後主動和好",
+        "scenarioText": "昨天討論園遊會攤位時，你和小文因為意見不同各自講話太急，結果不歡而散。今天你想主動找小文把話說開、一起繼續準備。你會怎麼對小文說？",
+        "characterNames": ["小文"],
+        "rubricPoints": [
+          "表達自己在意這段合作與相處",
+          "說出昨天語氣太急的感受或反省",
+          "提出具體一起往下討論的建議"
+        ],
+        "enabledByDefault": true
+      }
+    ],
+    "customSelfGenericFitRule": "評量學生自述人際情境時，檢視其回應是否貼合自己描述的對象與事件需求，包含具體清楚的溝通目的、尊重對方界線且具可行性。"
+  }
+}
