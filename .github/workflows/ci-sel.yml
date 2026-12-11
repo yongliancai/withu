@@ -1,0 +1,59 @@
+# WithU 兒童 SEL v3 專屬 CI（僅監聽 kids-sel-v3，絕不監聽 main 或觸發成人部署）
+name: CI SEL Kids
+
+on:
+  push:
+    branches: [kids-sel-v3]
+  pull_request:
+    branches: [kids-sel-v3]
+
+permissions:
+  contents: read
+
+jobs:
+  sel-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 語法檢查（SEL 共享契約、後端與測試）
+        run: |
+          for f in shared/sel-*.js server/sel-*.js test/sel-*.test.js; do
+            node --check "$f"
+          done
+      - name: 執行兒童 SEL 自動化測試（Stub + 合成資料）
+        env:
+          PROVIDER_MODE: stub
+          FREE_TEXT_RETENTION: "false"
+        run: node --test test/sel-*.test.js
+      - name: Stub 煙霧啟動與 /api/health 隔離驗證
+        run: |
+          export SEL_DATA_DIR="$(mktemp -d)"
+          export SEL_PORT=5199
+          export SEL_PUBLIC_ORIGIN="http://localhost:5199"
+          export PROVIDER_MODE=stub
+          export FREE_TEXT_RETENTION=false
+          node server/sel-index.js > sel-smoke.log 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5199/api/health && break
+            sleep 1
+          done
+          HEALTH_BODY="$(curl -sf http://127.0.0.1:5199/api/health)"
+          echo "Health response: $HEALTH_BODY"
+          echo "$HEALTH_BODY" | grep -q '"ok":true'
+          echo "$HEALTH_BODY" | grep -q '"app":"withu-sel-kids"'
+          if echo "$HEALTH_BODY" | grep -qE 'providerMode|freeTextRetentionEnabled'; then
+            echo "ERROR: /api/health leaked restricted fields"
+            exit 1
+          fi
+          ADULT_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5199/api/meet)"
+          test "$ADULT_CODE" = "404"
+      - if: failure()
+        run: cat sel-smoke.log || true
