@@ -327,19 +327,14 @@ async function bootTeacherApp() {
 
   state.classes = Array.isArray(classesRes.data?.classes) ? classesRes.data.classes : [];
 
-  // 若剛重整頁面且尚未取得 teacher 物件，從回應或 system-status 推導角色
+  // 若剛重整頁面且尚未取得 teacher 物件，優先呼叫 GET /api/teacher/me 避免對 class_teacher 產生 403
   if (!state.teacher) {
     if (classesRes.data?.teacher) {
       state.teacher = classesRes.data.teacher;
     } else {
-      const sysRes = await apiRequest('/api/teacher/system-status');
-      if (sysRes.ok) {
-        state.teacher = {
-          teacherId: sysRes.data?.teacherId || 'research_admin',
-          role: 'research_admin',
-          allowedClassIds: state.classes.map(getClassId),
-        };
-        state.systemStatus = sysRes.data;
+      const meRes = await apiRequest('/api/teacher/me');
+      if (meRes.ok && meRes.data?.teacher) {
+        state.teacher = meRes.data.teacher;
       } else {
         state.teacher = {
           teacherId: '已登入教師',
@@ -348,8 +343,11 @@ async function bootTeacherApp() {
         };
       }
     }
-  } else if (isResearchAdmin()) {
+  }
+  if (isResearchAdmin()) {
     await loadSystemStatus();
+  } else {
+    state.systemStatus = null;
   }
 
   await Promise.all([loadContentPacks(), refreshCrisisFlags()]);
@@ -541,7 +539,7 @@ function renderSelectedClassControls() {
     r.checked = Number(r.value) === activeUnit;
   }
   els.inputSessionLimit.value = String(cls.sessionLimitMinutes || 20);
-  renderScenarioCheckboxes(activeUnit, cls.enabledScenarioIds);
+  renderScenarioCheckboxes(activeUnit, getClassEnabledScenarioIds(cls, activeUnit));
 
   // 4. 學生研究代號快速提示清單（若後端有附 students）
   els.classStudentDatalist.textContent = '';
@@ -553,6 +551,12 @@ function renderSelectedClassControls() {
     opt.value = code;
     els.classStudentDatalist.appendChild(opt);
   }
+}
+
+function getClassEnabledScenarioIds(cls, unit) {
+  if (Array.isArray(cls?.enabledScenarioIds)) return cls.enabledScenarioIds;
+  const perUnit = cls?.enabledScenarios?.[String(unit)];
+  return Array.isArray(perUnit) ? perUnit : null;
 }
 
 function getActivePackObject() {
@@ -1094,14 +1098,16 @@ async function handleExportCsv() {
     return;
   }
 
-  const csvText = await res.text();
+  const csvBytes = await res.arrayBuffer();
+  const csvText = new TextDecoder('utf-8').decode(csvBytes);
   const lines = csvText.replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter(Boolean);
   if (lines.length <= 1) {
     setBanner(els.exportResult, 'warn', '目前篩選條件下尚無學生練習紀錄（僅含 50 欄表頭）。已取消空白下載。');
     return;
   }
 
-  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+  // 保留後端原始 UTF-8 BOM 位元組（避免 res.text() 依 WHATWG 規格剝除 BOM 導致 Excel 中文亂碼）
+  const blob = new Blob([csvBytes], { type: 'text/csv;charset=utf-8' });
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -1179,7 +1185,7 @@ els.selectClass.addEventListener('change', () => {
 for (const radio of document.querySelectorAll('input[name="activeUnit"]')) {
   radio.addEventListener('change', () => {
     const cls = getCurrentClass();
-    renderScenarioCheckboxes(Number(radio.value), cls?.enabledScenarioIds);
+    renderScenarioCheckboxes(Number(radio.value), getClassEnabledScenarioIds(cls, Number(radio.value)));
   });
 }
 
