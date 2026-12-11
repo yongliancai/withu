@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WithU 兒童 SEL — 教師分班控制台</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- A 級危機置頂紅條（有未處置 A 級標記時即時常駐最頂端） -->
+  <aside id="crisis-a-pinned" class="teacher-crisis-pinned hidden" role="alert" aria-live="assertive">
+    <div class="teacher-crisis-pinned-inner">
+      <div class="teacher-crisis-pinned-header">
+        <h2 id="crisis-a-pinned-heading" class="teacher-crisis-pinned-title">緊急警示：有未處置的 A 級危機標記</h2>
+        <button id="btn-refresh-crisis-top" type="button" class="btn btn--topbar">立即更新警示</button>
+      </div>
+      <div id="crisis-a-pinned-list"></div>
+    </div>
+  </aside>
+
+  <main class="page-container page-container--wide">
+    <div id="teacher-global-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+    <!-- 初始載入 -->
+    <section id="teacher-view-loading" class="card loading-box" aria-live="polite">
+      <p>正在確認教師登入狀態，請稍候…</p>
+    </section>
+
+    <!-- 教師登入畫面 -->
+    <section id="teacher-view-login" class="card hidden" style="max-width: 560px; margin: 24px auto;" aria-labelledby="teacher-login-heading">
+      <h1 id="teacher-login-heading" class="card-title">WithU 兒童 SEL 教師分班控制台</h1>
+      <p class="card-subtitle">請輸入你的教師編號與專屬權杖。所有班級設定、處置與匯出操作均會記入操作者稽核紀錄。</p>
+
+      <div id="teacher-login-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+      <form id="teacher-login-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="input-teacher-id">教師編號（Teacher ID）</label>
+          <input
+            id="input-teacher-id"
+            name="teacherId"
+            type="text"
+            class="input"
+            autocomplete="username"
+            placeholder="例如：teacher_601"
+            required
+          >
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="input-teacher-token">教師權杖（Token）</label>
+          <input
+            id="input-teacher-token"
+            name="token"
+            type="password"
+            class="input"
+            autocomplete="current-password"
+            placeholder="請輸入專屬權杖"
+            required
+          >
+        </div>
+
+        <div class="btn-group">
+          <button id="btn-teacher-login" type="submit" class="btn btn--primary">登入教師控制台</button>
+          <a class="btn btn--ghost" href="./privacy.html">兒童隱私說明頁</a>
+        </div>
+      </form>
+    </section>
+
+    <!-- 教師控制台主畫面 -->
+    <section id="teacher-view-dashboard" class="hidden" aria-labelledby="dashboard-heading">
+      <header class="card">
+        <div class="teacher-header-bar" style="margin-bottom: 12px;">
+          <div>
+            <h1 id="dashboard-heading" class="card-title" style="margin-bottom: 4px;">教師分班控制台</h1>
+            <div class="btn-group" style="gap: 8px;">
+              <span id="teacher-id-badge" class="badge badge--blue"></span>
+              <span id="teacher-role-badge" class="badge badge--gray"></span>
+              <span id="teacher-poll-status" class="field-hint"></span>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button id="btn-refresh-all" type="button" class="btn btn--secondary btn--sm">重新整理資料</button>
+            <button id="btn-teacher-logout" type="button" class="btn btn--ghost btn--sm">登出</button>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom: 0; max-width: 420px;">
+          <label class="field-label" for="select-class">選擇授權班級（僅顯示你可管理的班級）</label>
+          <select id="select-class" class="select"></select>
+        </div>
+      </header>
+
+      <div id="teacher-empty-classes" class="card hidden">
+        <h2 class="section-heading">目前沒有可管理的授權班級</h2>
+        <p class="card-subtitle">請聯繫研究管理員確認你的班級授權範圍（allowed_class_ids）。</p>
+      </div>
+
+      <div id="teacher-class-workspace" class="teacher-grid">
+        <!-- 課堂時段開關 -->
+        <section class="card" aria-labelledby="window-heading">
+          <h2 id="window-heading" class="section-heading">課堂時段開關</h2>
+          <div id="classroom-window-status" class="banner banner--info"></div>
+
+          <div class="field">
+            <label class="field-label" for="input-auto-close-min">自動關閉時間（分鐘）</label>
+            <input id="input-auto-close-min" type="number" class="input" min="5" max="180" value="45">
+            <p class="field-hint">開啟課堂時設定自動關閉時間，避免課後忘記關閉。</p>
+          </div>
+
+          <div class="btn-group">
+            <button id="btn-open-classroom" type="button" class="btn btn--primary">開啟課堂時段</button>
+            <button id="btn-close-classroom" type="button" class="btn btn--danger">關閉課堂時段</button>
+          </div>
+        </section>
+
+        <!-- 班級模式與鎖定狀態 -->
+        <section class="card" aria-labelledby="mode-heading">
+          <div class="banner-row" style="margin-bottom: 10px;">
+            <h2 id="mode-heading" class="section-heading" style="margin: 0;">班級研究模式</h2>
+            <span id="class-mode-lock-badge" class="badge badge--gray"></span>
+          </div>
+
+          <div id="class-mode-summary" class="kv-grid" style="margin-bottom: 14px;"></div>
+
+          <div class="field">
+            <label class="field-label" for="select-class-mode">班級模式</label>
+            <select id="select-class-mode" class="select">
+              <option value="character_choice">character_choice（實驗組：6 角色選擇）</option>
+              <option value="neutral_assistant">neutral_assistant（對照組：固定中性助手）</option>
+            </select>
+            <p id="mode-lock-note" class="field-hint"></p>
+          </div>
+
+          <!-- 僅 research_admin 可見：鎖定後強制覆寫區 -->
+          <div id="admin-force-mode-box" class="banner banner--warn hidden">
+            <p class="banner-title">研究管理員強制覆寫模式（將寫入稽核）</p>
+            <label class="checkbox-item" style="background: #ffffff;">
+              <input id="chk-force-mode" type="checkbox">
+              <span>我確認本班目前無進行中練習，需強制覆寫已鎖定的班級模式（forceModeChange）</span>
+            </label>
+            <div class="field" style="margin-bottom: 0;">
+              <label class="field-label" for="select-change-reason">覆寫原因代碼（changeReasonCode，必填）</label>
+              <select id="select-change-reason" class="select">
+                <option value="">— 請選擇原因代碼 —</option>
+                <option value="initial_assignment_error">initial_assignment_error（初始分組設定錯誤）</option>
+                <option value="protocol_amendment">protocol_amendment（研究計畫核准異動）</option>
+                <option value="pilot_test_reset">pilot_test_reset（前測演練調整）</option>
+              </select>
+            </div>
+          </div>
+
+          <button id="btn-save-mode" type="button" class="btn btn--secondary">儲存班級模式</button>
+        </section>
+
+        <!-- 本週啟用單元、單次限時與情境開關 -->
+        <section class="card teacher-grid--full" aria-labelledby="unit-settings-heading">
+          <h2 id="unit-settings-heading" class="section-heading">本週啟用單元、單次限時與情境開關</h2>
+          <p class="field-hint" style="margin-bottom: 12px;">
+            進行中的練習會沿用開始時的單元設定跑完，新開的練習才會套用這裡的新設定。
+          </p>
+
+          <div class="unit-radio-grid" role="radiogroup" aria-label="本週啟用單元">
+            <label class="unit-option">
+              <span><input type="radio" name="activeUnit" value="1"> <strong>單元 1：認識情緒</strong></span>
+              <span class="badge badge--green">M1 可用</span>
+            </label>
+            <label class="unit-option">
+              <span><input type="radio" name="activeUnit" value="2"> <strong>單元 2：調適壓力</strong></span>
+              <span class="badge badge--green">M1 可用</span>
+            </label>
+            <label class="unit-option unit-option--disabled">
+              <span><input type="radio" name="activeUnit" value="3" disabled> <strong>單元 3：同理他人</strong></span>
+              <span class="badge badge--gray">M2 預定</span>
+            </label>
+            <label class="unit-option unit-option--disabled">
+              <span><input type="radio" name="activeUnit" value="4" disabled> <strong>單元 4：建立人際關係</strong></span>
+              <span class="badge badge--gray">M2 預定</span>
+            </label>
+          </div>
+
+          <div class="field" style="max-width: 280px;">
+            <label class="field-label" for="input-session-limit">單次練習限時（5–35 分鐘）</label>
+            <input id="input-session-limit" type="number" class="input" min="5" max="35" value="20">
+          </div>
+
+          <div class="field">
+            <span class="field-label">啟用情境清單（依目前所選單元顯示）</span>
+            <div id="scenario-checkbox-grid" class="checkbox-grid"></div>
+          </div>
+
+          <button id="btn-save-unit-settings" type="button" class="btn btn--primary">儲存單元與情境設定</button>
+        </section>
+
+        <!-- 遺失登入卡重發 & 班級限流重設 -->
+        <section class="card" aria-labelledby="reissue-heading">
+          <h2 id="reissue-heading" class="section-heading">遺失登入卡重發（單次顯示）</h2>
+          <p class="field-hint" style="margin-bottom: 12px;">
+            重發後舊登入碼立即失效；新 9 碼登入碼<strong>只會在彈窗顯示一次</strong>供列印或抄寫，絕不寫入瀏覽器儲存空間或日誌。
+          </p>
+
+          <form id="reissue-form" novalidate>
+            <div class="field">
+              <label class="field-label" for="input-reissue-study-code">學生研究代號（studyCode）</label>
+              <input
+                id="input-reissue-study-code"
+                type="text"
+                class="input"
+                list="class-student-datalist"
+                placeholder="例如：S601-01"
+                autocomplete="off"
+                required
+              >
+              <datalist id="class-student-datalist"></datalist>
+            </div>
+            <button id="btn-reissue-submit" type="submit" class="btn btn--primary">重新產生 9 碼登入碼</button>
+          </form>
+
+          <hr style="border: 0; border-top: 1.5px solid var(--border-color); margin: 20px 0;">
+
+          <h3 class="section-heading" style="font-size: 1.12rem;">班級學生登入限流重設</h3>
+          <p class="field-hint" style="margin-bottom: 12px;">
+            若教室共用網路或多名同學連續輸錯登入碼觸發 429 限流，可由此一鍵解除本班受影響的學生登入限流。
+          </p>
+          <div class="field">
+            <label class="field-label" for="select-reset-scope">重設範圍</label>
+            <select id="select-reset-scope" class="select">
+              <option value="class_and_ip">本班學生與關聯教室 IP（建議）</option>
+              <option value="class_students">僅本班學生登入碼限流桶</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="select-reset-reason">重設原因代碼</label>
+            <select id="select-reset-reason" class="select">
+              <option value="classroom_typo">classroom_typo（課堂學生誤輸）</option>
+              <option value="shared_ip_unlock">shared_ip_unlock（共用教室 IP 解鎖）</option>
+            </select>
+          </div>
+          <button id="btn-reset-rate-limits" type="button" class="btn btn--secondary">重設本班學生登入限流</button>
+          <div id="rate-limit-reset-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+        </section>
+
+        <!-- 50 欄研究 CSV 匯出 -->
+        <section class="card" aria-labelledby="export-heading">
+          <h2 id="export-heading" class="section-heading">匯出 50 欄研究紀錄 CSV</h2>
+          <p class="field-hint" style="margin-bottom: 12px;">
+            僅匯出目前所選授權班級的去識別化 50 欄研究指標（零學生原文，含 UTF-8 BOM 與公式跳脫防護）。
+          </p>
+
+          <div class="field">
+            <label class="field-label" for="select-export-unit">篩選單元（選填）</label>
+            <select id="select-export-unit" class="select">
+              <option value="">全部單元</option>
+              <option value="1">單元 1：認識情緒</option>
+              <option value="2">單元 2：調適壓力</option>
+              <option value="3">單元 3：同理他人</option>
+              <option value="4">單元 4：建立人際關係</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="input-export-from">起始日期（選填）</label>
+            <input id="input-export-from" type="date" class="input">
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="input-export-to">結束日期（選填）</label>
+            <input id="input-export-to" type="date" class="input">
+          </div>
+
+          <button id="btn-export-csv" type="button" class="btn btn--primary">下載 50 欄 CSV</button>
+          <div id="export-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+        </section>
+
+        <!-- 危機標記列表（A 級＋B 級黃標預留區，全受控處置代碼，零自由文字備註） -->
+        <section class="card teacher-grid--full" aria-labelledby="crisis-panel-heading">
+          <div class="banner-row" style="margin-bottom: 12px;">
+            <div>
+              <h2 id="crisis-panel-heading" class="section-heading" style="margin-bottom: 4px;">危機標記與受控處置紀錄</h2>
+              <p class="field-hint" style="margin: 0;">依隱私規範，此處不顯示學生原文且不提供自由文字備註欄，請直接選擇受控處置代碼。</p>
+            </div>
+            <div class="btn-group">
+              <select id="select-crisis-status-filter" class="select" style="width: auto; min-height: 40px; padding: 6px 12px;" aria-label="篩選處置狀態">
+                <option value="open">未處置</option>
+                <option value="resolved">已處置</option>
+                <option value="all">全部狀態</option>
+              </select>
+              <button id="btn-refresh-crisis" type="button" class="btn btn--secondary btn--sm">重新整理標記</button>
+            </div>
+          </div>
+
+          <h3 class="section-heading" style="font-size: 1.08rem; color: var(--danger-solid);">A 級緊急危機標記</h3>
+          <div id="crisis-a-list" style="margin-bottom: 18px;"></div>
+
+          <h3 class="section-heading" style="font-size: 1.08rem; color: var(--warn-text);">B 級提醒標記區（談到題目中的困難／未作答確認題）</h3>
+          <div id="crisis-b-list"></div>
+        </section>
+
+        <!-- 系統狀態（僅 research_admin 可見） -->
+        <section id="admin-system-status-card" class="card teacher-grid--full hidden" aria-labelledby="sys-status-heading">
+          <h2 id="sys-status-heading" class="section-heading">研究管理員：系統執行狀態</h2>
+          <div id="sys-status-grid" class="kv-grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <footer class="page-footer">
+      <span>WithU 兒童 SEL 教師分班控制台</span>
+      <span><a href="./index.html">學生端入口</a> · <a href="./privacy.html">兒童隱私說明</a></span>
+    </footer>
+  </main>
+
+  <!-- 單次顯示新登入碼彈窗（關閉即從 DOM 與記憶體清除） -->
+  <div id="reissue-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reissue-modal-title">
+    <div class="modal-dialog">
+      <h2 id="reissue-modal-title" class="card-title">已產生新的 9 碼登入碼（僅顯示這一次）</h2>
+      <p class="card-subtitle">
+        請立即列印或抄寫交給學生。<strong>關閉此視窗後將無法再次檢視明文</strong>，系統亦不保存於本機快取。
+      </p>
+      <div class="reissue-code-box">
+        <div class="kv-label">學生研究代號：<span id="reissue-modal-study-code"></span></div>
+        <div id="reissue-modal-code" class="reissue-code-value"></div>
+        <div class="kv-label" style="margin-top: 6px;">稽核編號：<span id="reissue-modal-audit"></span></div>
+      </div>
+      <div class="btn-group no-print">
+        <button id="btn-print-reissue" type="button" class="btn btn--secondary">列印此登入卡</button>
+        <button id="btn-close-reissue-modal" type="button" class="btn btn--primary">已抄寫完成，關閉並清除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 關閉課堂時段確認彈窗 -->
+  <div id="close-window-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="close-window-title">
+    <div class="modal-dialog modal-dialog--danger">
+      <h2 id="close-window-title" class="card-title">確定要關閉課堂時段嗎？</h2>
+      <p class="card-subtitle">
+        中途關閉課堂時段會<strong>立即結算本班所有進行中的學生練習</strong>（記為未完成）並清除暫存對話，確定要現在關閉嗎？
+      </p>
+      <div class="btn-group">
+        <button id="btn-confirm-close-window" type="button" class="btn btn--danger">確定關閉課堂</button>
+        <button id="btn-cancel-close-window" type="button" class="btn btn--secondary">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./teacher.js"></script>
+</body>
+</html>
