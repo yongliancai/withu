@@ -21,6 +21,7 @@ const ALLOWED_SOURCES = new Set([
 ]);
 const ALLOWED_UNITS = new Set(UNITS);
 const ALLOWED_STEPS = new Set(STEP_IDS);
+const ALLOWED_SQLITE_DRIVERS = new Set(['better-sqlite3', 'node:sqlite']);
 const SAFE_CODE_RE = /^[A-Z0-9_]{1,64}$/;
 const SAFE_ROUTE_RE = /^\/[a-zA-Z0-9/_:-]{0,120}$/;
 
@@ -64,8 +65,13 @@ function sanitizeLatencyMs(ms) {
   return Math.round(ms);
 }
 
+function sanitizeSqliteDriver(driver) {
+  return typeof driver === 'string' && ALLOWED_SQLITE_DRIVERS.has(driver) ? driver : null;
+}
+
 export function createSelLogger({ db = null, stream = process.stdout, silent = false, now = () => Date.now() } = {}) {
   function log(entry = {}) {
+    const sqliteDriver = sanitizeSqliteDriver(entry.sqliteDriver);
     const record = {
       eventId: `evt_${crypto.randomUUID()}`,
       level: sanitizeLevel(entry.level),
@@ -76,6 +82,7 @@ export function createSelLogger({ db = null, stream = process.stdout, silent = f
       unit: sanitizeUnit(entry.unit),
       stepId: sanitizeStepId(entry.stepId),
       latencyMs: sanitizeLatencyMs(entry.latencyMs),
+      ...(sqliteDriver ? { sqliteDriver } : {}),
       timestamp: formatTaipeiIso(now()),
     };
 

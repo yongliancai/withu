@@ -214,6 +214,13 @@ export function isTerminalStatus(status) {
   return TERMINAL_SET.has(status);
 }
 
+// Fail-Closed 安全判定檢查：M1 僅支援 ALLOW 與 CRISIS_A（其餘未知或未實作 action 一律拒絕放行）
+export function assertHandledInputSafetyAction(inputSafety) {
+  if (!inputSafety || inputSafety.action !== 'ALLOW') {
+    throw new SelError('MODERATION_UNAVAILABLE', '安全判定結果未受支援，已拒絕繼續處理。');
+  }
+}
+
 export function createSelEngine({ db, config, provider, logger = null }) {
   const turnStore = new InMemoryTurnStore(config.now, config.limits.RAM_TTL_MS);
   const idempotencyCache = new InMemoryIdempotencyCache(config.now, config.limits.RAM_TTL_MS);
@@ -1054,6 +1061,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             categories: inputSafety.categories,
           });
         }
+        try {
+          assertHandledInputSafetyAction(inputSafety);
+        } catch (err) {
+          db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
+          throw err;
+        }
       }
 
       // 5. 單元 2 步驟 2：角色無關壓力分類＋規則對照表鎖定 3 個方法
@@ -1121,6 +1134,10 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           triggerSource: 'output_guard',
           categories: outputSafety.categories,
         });
+      }
+      if (outputSafety.action !== 'ALLOW' && outputSafety.action !== 'SAFE_FALLBACK') {
+        db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
+        throw new SelError('MODERATION_UNAVAILABLE', '輸出安全判定結果未受支援，已阻斷回應。');
       }
 
       const aiMessage = {

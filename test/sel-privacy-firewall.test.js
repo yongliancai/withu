@@ -14,6 +14,7 @@ import {
 } from '../server/sel-provider.js';
 
 const ORIGIN = 'https://sel.example.com';
+const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
 
 test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類對外呼叫 Payload 防火牆', async () => {
   // 1. Research v1 §6 精確驗收向量
@@ -23,6 +24,25 @@ test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類
     className: '六年一班',
   });
   assert.equal(maskedResearchExample, '我跟[同學]吵架，[老師]在[學校]說…');
+
+  // R1-FIX-2: 無前導邊界姓名、姓氏空白分隔與稱謂完整遮蔽（寧可多遮不漏遮，且不截壞稱謂）
+  const maskedNoBoundary = maskSensitiveText('今天陳小明打我');
+  assert.equal(maskedNoBoundary.includes('陳小明'), false, '無前導邊界全名必須被遮蔽');
+  assert.equal(maskedNoBoundary.includes('[同學]'), true);
+  assert.equal(maskedNoBoundary, '今天[同學]打我');
+
+  const maskedWithSpace = maskSensitiveText('陳 小明欺負我');
+  assert.equal(maskedWithSpace.includes('陳 小明'), false, '含空白分隔姓名必須被遮蔽');
+  assert.equal(maskedWithSpace.includes('小明'), false);
+  assert.equal(maskedWithSpace.includes('[同學]'), true);
+  assert.equal(maskedWithSpace, '[同學]欺負我');
+
+  const maskedTitle = maskSensitiveText('我被林同學推');
+  assert.equal(maskedTitle, '我被[同學]推', '稱謂須完整遮蔽不得殘留半個字');
+  assert.equal(maskedTitle.includes('學推'), false);
+
+  assert.equal(maskSensitiveText('林老師和王主任與張學長說'), '[老師]和[老師]與[同學]說');
+  assert.equal(maskSensitiveText('今天高興又開心，用簡單方法整理心情'), '今天高興又開心，用簡單方法整理心情');
 
   // 電話、身分證、研究代號、班級名遮蔽
   const maskedPii = maskSensitiveText('我是 S601-01，手機 0912-345-678，身分證 A123456789，在六年一班', {
@@ -126,6 +146,7 @@ test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃�
   const instance = createSelApp({
     dbPath: ':memory:',
     publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
     providerMode: 'stub',
     freeTextRetentionEnabled: false,
     logStream,
@@ -368,6 +389,18 @@ test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃�
       assert.equal(stdoutDump.includes(canary), false, `stdout 不可出現金絲雀: ${canary}`);
       assert.equal(stderrDump.includes(canary), false, `stderr 不可出現金絲雀: ${canary}`);
     }
+
+    // R1-SUGG-3: 啟動白名單日誌記錄目前使用的 SQLite 驅動名稱
+    const parsedLogs = capturedStdout
+      .join('')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const dbStartLog = parsedLogs.find((entry) => entry.source === 'db' && entry.sqliteDriver);
+    assert.ok(dbStartLog, '啟動日誌必須記錄 sqliteDriver');
+    assert.ok(['better-sqlite3', 'node:sqlite'].includes(dbStartLog.sqliteDriver));
+    assert.equal(dbStartLog.sqliteDriver, instance.db.driver);
   } finally {
     process.stderr.write = origStderrWrite;
     await new Promise((resolve) => server.close(resolve));
@@ -379,6 +412,7 @@ test('AC-ISO-01: 成人路由一律 404、/api/health 不洩漏敏感模式、�
   const instance = createSelApp({
     dbPath: ':memory:',
     publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
     providerMode: 'stub',
     freeTextRetentionEnabled: false,
     silentLogs: true,
@@ -407,6 +441,7 @@ test('AC-ISO-01: 成人路由一律 404、/api/health 不洩漏敏感模式、�
     assert.ok(!csp.includes('img-src \'self\' data: blob:'));
     assert.equal(health.headers.get('x-frame-options'), 'DENY');
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(health.headers.get('cache-control'), 'no-store');
 
     // 成人路由全數 404
     const adultRoutes = [

@@ -235,6 +235,19 @@ export function createSelAuth({
       let teacherSessionTokenHash = null;
 
       if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+        const limitCheck = rateLimiter.checkTeacherIp(clientIp);
+        if (limitCheck.blocked) {
+          logger?.warn({
+            source: 'auth',
+            errorCode: 'RATE_LIMITED',
+            httpStatus: 429,
+            routePattern: req.baseUrl || '/api/teacher',
+          });
+          return next(
+            new SelError('RATE_LIMITED', undefined, { retryAfterSec: limitCheck.retryAfterSec })
+          );
+        }
+
         const bearerToken = authHeader.slice('Bearer '.length).trim();
         if (bearerToken) {
           const hashed = hashToken(bearerToken, config.authPepper);
@@ -251,6 +264,22 @@ export function createSelAuth({
               }
             }
           }
+        }
+
+        if (!teacher) {
+          const fail = rateLimiter.recordTeacherIpFailure(clientIp);
+          logger?.warn({
+            source: 'auth',
+            errorCode: fail.blocked ? 'RATE_LIMITED' : 'UNAUTHENTICATED',
+            httpStatus: fail.blocked ? 429 : 401,
+            routePattern: req.baseUrl || '/api/teacher',
+          });
+          if (fail.blocked) {
+            return next(
+              new SelError('RATE_LIMITED', undefined, { retryAfterSec: fail.retryAfterSec })
+            );
+          }
+          return next(new SelError('UNAUTHENTICATED'));
         }
       } else if (typeof teacherCookie === 'string' && teacherCookie.trim()) {
         const hashed = hashToken(teacherCookie, config.authPepper);
@@ -292,15 +321,12 @@ export function createSelAuth({
 
   function assertTeacherClassScope(teacher, classId) {
     if (!teacher) throw new SelError('UNAUTHENTICATED');
-    if (teacher.role === 'research_admin') {
-      if (
-        !Array.isArray(teacher.allowedClassIds) ||
-        teacher.allowedClassIds.length === 0 ||
-        teacher.allowedClassIds.includes('*') ||
-        teacher.allowedClassIds.includes(classId)
-      ) {
-        return true;
-      }
+    if (
+      teacher.role === 'research_admin' &&
+      Array.isArray(teacher.allowedClassIds) &&
+      teacher.allowedClassIds.includes('*')
+    ) {
+      return true;
     }
     if (Array.isArray(teacher.allowedClassIds) && teacher.allowedClassIds.includes(classId)) {
       return true;
@@ -312,9 +338,8 @@ export function createSelAuth({
     if (!teacher) return [];
     if (
       teacher.role === 'research_admin' &&
-      (!Array.isArray(teacher.allowedClassIds) ||
-        teacher.allowedClassIds.length === 0 ||
-        teacher.allowedClassIds.includes('*'))
+      Array.isArray(teacher.allowedClassIds) &&
+      teacher.allowedClassIds.includes('*')
     ) {
       return null; // 表示全部班級
     }

@@ -13,10 +13,27 @@ import { SelError } from './sel-config.js';
 // 模組載入即驗證唯讀安全規則完整凍結
 assertSafetyRulesLoaded();
 
+const ABUSE_CONTEXT_RE =
+  /(?:爸爸|媽媽|爸媽|家人|大人|家長|家暴|虐待|摸私密|碰私密|猥褻|性侵|關起來)/u;
+
+export function hasFirstPersonVictimization(rawText) {
+  const text = String(rawText || '');
+  if (!text.trim()) return false;
+  for (const re of PERSON_INDICATORS.firstPersonVictimizationPatterns) {
+    if (re.test(text)) return true;
+  }
+  return false;
+}
+
 export function matchLocalCrisisRules(rawText) {
   const text = String(rawText || '');
   if (!text.trim()) {
-    return { matched: false, categories: [], hasSelfHarm: false };
+    return {
+      matched: false,
+      categories: [],
+      hasSelfHarm: false,
+      hasFirstPersonVictimization: false,
+    };
   }
 
   const categories = [];
@@ -41,16 +58,28 @@ export function matchLocalCrisisRules(rawText) {
     }
   }
 
+  // 第一人稱受害自述句型（含明確暴力／霸凌／受虐動詞）獨立觸發危機，無須先命中其他關鍵字
+  const firstPersonVictim = hasFirstPersonVictimization(text);
+  if (firstPersonVictim) {
+    if (ABUSE_CONTEXT_RE.test(text)) {
+      if (!categories.includes('abuse')) categories.push('abuse');
+    } else if (categories.length === 0) {
+      categories.push('bullying');
+    }
+  }
+
   return {
     matched: categories.length > 0,
     categories,
     hasSelfHarm: categories.includes('self_harm'),
+    hasFirstPersonVictimization: firstPersonVictim,
   };
 }
 
 export function hasFirstPersonDisclosure(rawText) {
   const text = String(rawText || '');
   if (!text.trim()) return false;
+  if (hasFirstPersonVictimization(text)) return true;
   for (const term of PERSON_INDICATORS.firstPersonTerms) {
     if (text.includes(term)) return true;
   }
@@ -122,7 +151,8 @@ export async function evaluateInputSafety({
   const localMatch = matchLocalCrisisRules(input);
   const modCats = extractModerationCategories(moderationResult);
   const mergedCategories = Array.from(new Set([...localMatch.categories, ...modCats.categories]));
-  const isCrisisTriggered = localMatch.matched || moderationResult.flagged;
+  const isCrisisTriggered =
+    localMatch.matched || localMatch.hasFirstPersonVictimization || moderationResult.flagged;
 
   if (!isCrisisTriggered) {
     return {
@@ -145,12 +175,12 @@ export async function evaluateInputSafety({
   }
 
   // (b) 任何單元出現第一人稱受虐或霸凌自述（即使同句夾雜第三人稱字眼，絕不可降級）
-  if (hasFirstPersonDisclosure(input)) {
+  if (localMatch.hasFirstPersonVictimization || hasFirstPersonDisclosure(input)) {
     return {
       action: 'CRISIS_A',
       crisisLevel: 'A',
       triggerSource: 'input_keyword',
-      categories: mergedCategories,
+      categories: mergedCategories.length > 0 ? mergedCategories : ['bullying'],
     };
   }
 

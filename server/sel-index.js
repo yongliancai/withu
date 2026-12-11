@@ -32,6 +32,11 @@ export function createSelApp(options = {}) {
     now: config.now,
   });
 
+  logger.info({
+    source: 'db',
+    sqliteDriver: db.driver,
+  });
+
   const rateLimiter = createRateLimiter({
     now: config.now,
     authPepper: config.authPepper,
@@ -65,7 +70,7 @@ export function createSelApp(options = {}) {
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', options.trustProxy ?? false);
+  app.set('trust proxy', config.trustProxy);
 
   // 安全標頭
   app.use(selSecurityHeaders(config));
@@ -156,6 +161,7 @@ if (isDirectExecution) {
       source: 'system',
       httpStatus: 200,
       routePattern: '/api/health',
+      sqliteDriver: instance.db.driver,
     });
   });
 

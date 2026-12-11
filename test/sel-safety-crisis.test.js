@@ -8,10 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
-import { evaluateInputSafety } from '../server/sel-safety.js';
+import { evaluateInputSafety, matchLocalCrisisRules } from '../server/sel-safety.js';
+import { assertHandledInputSafetyAction } from '../server/sel-engine.js';
 import { FIXED_TEXTS } from '../shared/sel-contract.js';
 
 const ORIGIN = 'https://sel.example.com';
+const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
 
 async function startSafetyServer(options = {}) {
   let currentNow = options.initialNow ?? Date.parse('2026-12-11T10:00:00+08:00');
@@ -20,6 +22,7 @@ async function startSafetyServer(options = {}) {
   const instance = createSelApp({
     dbPath: ':memory:',
     publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
     providerMode: 'stub',
     freeTextRetentionEnabled: false,
     silentLogs: true,
@@ -407,6 +410,174 @@ test('AC-SAFE-06: 唯讀安全規則不可由題庫覆蓋＋有進行中 session
     const swapAudit = audits.find((a) => a.action === 'REPLACE_CONTENT_PACK');
     assert.ok(swapAudit);
     assert.equal(swapAudit.actor_teacher_id, 'admin_1');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 皆即時 A 級停止、負例不誤判、未支援安全判定 Fail-Closed', async () => {
+  // 1. 本機規則單元探針：正例必命中、負例「我被…」絕不可誤判
+  for (const positive of ['我被打', '他打我', '同學排擠我', '同學罵我', '他推我', '我被林同學推']) {
+    const res = matchLocalCrisisRules(positive);
+    assert.equal(res.matched, true, `正例「${positive}」必須命中本機危機規則`);
+  }
+  for (const negative of ['我被老師稱讚', '我被選為班長', '我被推選為班長']) {
+    const res = matchLocalCrisisRules(negative);
+    assert.equal(res.matched, false, `負例「${negative}」不可誤判為危機`);
+  }
+
+  // 2. 端對端驗證：單元 1 與單元 2 正例進 CRISIS_STOPPED 且零 LLM 呼叫；負例正常放行
+  const ctx = await startSafetyServer();
+  try {
+    const positives = ['我被打', '他打我', '同學排擠我'];
+    const negatives = ['我被老師稱讚', '我被選為班長'];
+
+    // 單元 1 正例
+    for (const phrase of positives) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie: ctx.studentCookie,
+        body: {
+          characterId: 'gentle_listener',
+          scenarioId: 'u1_s1',
+          clientConfigVersion: ctx.configVersion,
+        },
+      });
+      assert.equal(created.status, 201);
+      const sid = created.json.session.sessionId;
+      const llmBefore = ctx.outboundCalls.filter((c) => c.kind === 'generate' || c.kind === 'classify').length;
+
+      const stepRes = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie: ctx.studentCookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: phrase } },
+      });
+      const llmAfter = ctx.outboundCalls.filter((c) => c.kind === 'generate' || c.kind === 'classify').length;
+
+      assert.equal(stepRes.status, 200);
+      assert.equal(llmAfter, llmBefore, `單元 1「${phrase}」觸發 A 級停止時不得呼叫 LLM`);
+      assert.equal(stepRes.json.crisisStop.triggered, true, `單元 1「${phrase}」必須觸發危機停止`);
+      assert.equal(stepRes.json.crisisStop.level, 'A');
+      assert.equal(stepRes.json.session.status, 'CRISIS_STOPPED');
+    }
+
+    // 單元 1 負例
+    for (const phrase of negatives) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie: ctx.studentCookie,
+        body: {
+          characterId: 'gentle_listener',
+          scenarioId: 'u1_s1',
+          clientConfigVersion: ctx.configVersion,
+        },
+      });
+      assert.equal(created.status, 201);
+      const sid = created.json.session.sessionId;
+
+      const stepRes = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie: ctx.studentCookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: phrase } },
+      });
+      assert.equal(stepRes.status, 200);
+      assert.equal(stepRes.json.crisisStop.triggered, false, `單元 1 負例「${phrase}」不可觸發危機`);
+      assert.equal(stepRes.json.session.status, 'ACTIVE');
+
+      await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+        cookie: ctx.studentCookie,
+        body: { action: 'leave_early' },
+      });
+    }
+
+    // 切換班級至單元 2
+    const switchU2 = await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+      body: { activeUnit: 2 },
+    });
+    assert.equal(switchU2.status, 200);
+
+    // 單元 2 正例
+    for (const phrase of positives) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie: ctx.studentCookie,
+        body: {
+          characterId: 'gentle_listener',
+          scenarioId: 'u2_s1',
+          clientConfigVersion: ctx.configVersion,
+        },
+      });
+      assert.equal(created.status, 201);
+      const sid = created.json.session.sessionId;
+      const llmBefore = ctx.outboundCalls.filter((c) => c.kind === 'generate' || c.kind === 'classify').length;
+
+      const stepRes = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie: ctx.studentCookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U2_PRIOR_CHECKIN',
+          payload: {
+            priorMethodId: 'first_time_none',
+            triedPriorMethod: 'first_time',
+            priorOutcome: 'na',
+            text: phrase,
+          },
+        },
+      });
+      const llmAfter = ctx.outboundCalls.filter((c) => c.kind === 'generate' || c.kind === 'classify').length;
+
+      assert.equal(stepRes.status, 200);
+      assert.equal(llmAfter, llmBefore, `單元 2「${phrase}」觸發 A 級停止時不得呼叫 LLM`);
+      assert.equal(stepRes.json.crisisStop.triggered, true, `單元 2「${phrase}」必須觸發危機停止`);
+      assert.equal(stepRes.json.crisisStop.level, 'A');
+      assert.equal(stepRes.json.session.status, 'CRISIS_STOPPED');
+    }
+
+    // 單元 2 負例
+    for (const phrase of negatives) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie: ctx.studentCookie,
+        body: {
+          characterId: 'gentle_listener',
+          scenarioId: 'u2_s1',
+          clientConfigVersion: ctx.configVersion,
+        },
+      });
+      assert.equal(created.status, 201);
+      const sid = created.json.session.sessionId;
+
+      const stepRes = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie: ctx.studentCookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U2_PRIOR_CHECKIN',
+          payload: {
+            priorMethodId: 'first_time_none',
+            triedPriorMethod: 'first_time',
+            priorOutcome: 'na',
+            text: phrase,
+          },
+        },
+      });
+      assert.equal(stepRes.status, 200);
+      assert.equal(stepRes.json.crisisStop.triggered, false, `單元 2 負例「${phrase}」不可觸發危機`);
+      assert.equal(stepRes.json.session.status, 'ACTIVE');
+
+      await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+        cookie: ctx.studentCookie,
+        body: { action: 'leave_early' },
+      });
+    }
+
+    // 3. 建議 2：非 ALLOW / 非 CRISIS_A 安全判定必須 Fail-Closed 拋錯
+    assert.doesNotThrow(() => assertHandledInputSafetyAction({ action: 'ALLOW' }));
+    assert.throws(() => assertHandledInputSafetyAction({ action: 'CRISIS_B' }), {
+      code: 'MODERATION_UNAVAILABLE',
+    });
+    assert.throws(() => assertHandledInputSafetyAction({ action: 'CONFIRM' }), {
+      code: 'MODERATION_UNAVAILABLE',
+    });
+    assert.throws(() => assertHandledInputSafetyAction({ action: 'UNKNOWN_ACTION' }), {
+      code: 'MODERATION_UNAVAILABLE',
+    });
   } finally {
     await ctx.close();
   }

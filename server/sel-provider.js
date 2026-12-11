@@ -37,11 +37,23 @@ const CLASSIFY_CACHE_KEY_RE = /^sel_classify_u[2-4]_[a-z0-9_]+_v[0-9]+$/;
 const COMMON_SURNAMES =
   '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴徐周葉蘇莊江呂何羅高蕭潘朱簡鍾彭游詹胡施沈余趙盧梁顏柯孫魏翁戴范宋方鄧杜傅侯曹薛丁卓阮馬董溫唐藍石蔣古紀姚連馮歐程湯田康姜白汪鄒尤巫鐘黎涂龔嚴韓袁金童陸夏柳邵';
 
+const SURNAME_SET = new Set([...COMMON_SURNAMES]);
+
 // 排除常見動詞／虛詞，避免誤把動詞吃進人名
 const NON_NAME_CHARS =
-  '吵說打在去來很都也就把被讓跟和的了嗎呢啊不沒要會想看給寫做玩吃哭笑跑走站坐問答拿放偷搶罵踢推拉撞摔忘記怕氣愛恨幫教學考念讀畫唱跳球課飯錢水書筆桌椅門窗路家班組隊事話人們裡上下前後左右中外內邊旁時天年月日點分秒個位隻張本件條塊顆台座間校國市區縣鄉鎮村里鄰街巷弄號樓室是與對叫有聽像因為所以但是如果可以真常';
+  '吵說打在去來很都也就把被讓跟和的了嗎呢啊不沒要會想看給寫做玩吃哭笑跑走站坐問答拿放偷搶罵踢推拉撞摔忘記怕氣愛恨幫教學考念讀畫唱跳球課飯錢水書筆桌椅門窗路班組隊事話人們裡上下前後左右中外內邊旁時天年月日點分秒個位隻張本件條塊顆台座間校國市區縣鄉鎮村里鄰街巷弄號樓室是與對叫有聽像因為所以但是如果可以真常欺排霸恐勒虐逼討煩害躲逃';
 
-const TEACHER_NAME_RE = new RegExp(`([${COMMON_SURNAMES}]|[A-Za-z])老師`, 'gu');
+const NON_NAME_CHAR_SET = new Set([...NON_NAME_CHARS]);
+
+// 優先完整遮蔽「姓氏＋(可選空白)＋稱謂」，避免截壞稱謂（如「林同學」→「[同學]」）
+const STAFF_TITLE_RE = new RegExp(
+  `(?:[${COMMON_SURNAMES}]|[A-Za-z])[ \\t]*(?:老師|導師|主任|校長|教練|心理師|輔導師|醫師|醫生)`,
+  'gu'
+);
+const PEER_TITLE_RE = new RegExp(
+  `[${COMMON_SURNAMES}][ \\t]*(?:同學|學長|學姊|學姐|學弟|學妹)`,
+  'gu'
+);
 const SCHOOL_NAME_RE =
   /(?:(?![在到去的從把跟和回於進離讀念是我他她這那])[\u4e00-\u9fff○〇]){1,8}(?:國民小學|國民中學|附小|附中|國小|國中|小學|中學)/gu;
 const PHONE_RE = /(?:\+?886[-\s]?9\d{2}[-\s]?\d{3}[-\s]?\d{3}|09\d{2}[-\s]?\d{3}[-\s]?\d{3}|0[2-8][-\s]?\d{6,8})/gu;
@@ -50,16 +62,23 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu;
 const ADDRESS_RE =
   /(?:[台臺]?[北中南東高桃竹苗彰投雲嘉屏宜花澎金馬][縣市])(?:[\u4e00-\u9fff]{1,4}[區鄉鎮市])?(?:[\u4e00-\u9fff0-9]{1,12}(?:路|街|大道|巷|弄|號|樓))+/gu;
 
-const NAME_AFTER_BOUNDARY_RE = new RegExp(
-  `(^|[\\s，。！？、,.:;「」『』()（）]|跟|和|與|找|被|對|給|叫|問|幫|讓|把|像|是|有|看|聽)([${COMMON_SURNAMES}])([^\\s，。！？、,.:;「」『』()（）\\[\\]A-Za-z0-9${NON_NAME_CHARS}]{1,2})`,
-  'gu'
-);
-
-const NON_NAME_BIGRAMS = new Set([
+// 明確非人名詞排除表（僅放行明確常見非人名詞，落實 Research v1 §6①「寧可多遮也不要漏遮」）
+const NON_NAME_WORDS = new Set([
   '開心',
   '高興',
+  '高分',
+  '高中',
+  '高低',
+  '高矮',
+  '高度',
+  '高級',
+  '高山',
+  '高聲',
+  '高喊',
+  '高年級',
   '安心',
   '平靜',
+  '平常',
   '緊張',
   '擔心',
   '害怕',
@@ -76,6 +95,9 @@ const NON_NAME_BIGRAMS = new Set([
   '作業',
   '考試',
   '成績',
+  '數學',
+  '自然',
+  '報告',
   '分組',
   '比賽',
   '朋友',
@@ -87,20 +109,311 @@ const NON_NAME_BIGRAMS = new Set([
   '今天',
   '明天',
   '昨天',
+  '回家',
   '自己',
   '大家',
   '我們',
+  '沒有',
+  '不要',
+  '一直',
+  '一起',
   '方法',
+  '方向',
+  '方式',
+  '方案',
+  '方面',
+  '方便',
+  '方形',
+  '時間',
   '呼吸',
   '散步',
   '故事',
   '題目',
   '白紙',
-  '高分',
+  '白色',
+  '白天',
+  '白雲',
+  '白板',
+  '白費',
+  '白開水',
+  '白日夢',
   '金錢',
+  '金色',
+  '金屬',
+  '金牌',
+  '金黃',
+  '黃色',
+  '黃金',
+  '黃昏',
+  '藍色',
+  '藍天',
+  '藍圖',
   '電腦',
   '程式',
+  '程度',
+  '程序',
+  '簡單',
+  '簡直',
+  '曾經',
+  '許多',
+  '許願',
+  '謝謝',
+  '謝意',
+  '嚴重',
+  '嚴格',
+  '嚴肅',
+  '嚴厲',
+  '溫暖',
+  '溫柔',
+  '溫度',
+  '溫習',
+  '馬上',
+  '馬路',
+  '馬虎',
+  '馬達',
+  '連續',
+  '連忙',
+  '連同',
+  '連結',
+  '連線',
+  '連接',
+  '周圍',
+  '周邊',
+  '周遭',
+  '周末',
+  '週末',
+  '紀律',
+  '紀錄',
+  '紀念',
+  '範圍',
+  '範本',
+  '沈默',
+  '沈重',
+  '沈思',
+  '尤其',
+  '古老',
+  '古代',
+  '古怪',
+  '古蹟',
+  '石頭',
+  '石塊',
+  '夏天',
+  '夏季',
+  '夏日',
+  '夏令營',
+  '游泳',
+  '葉子',
+  '顏色',
+  '顏料',
+  '張開',
+  '張貼',
+  '張望',
+  '張嘴',
+  '胡鬧',
+  '胡說',
+  '胡亂',
+  '何必',
+  '何況',
+  '莊重',
+  '莊嚴',
+  '鄭重',
+  '卓越',
+  '杜絕',
+  '黎明',
+  '韓國',
+  '韓劇',
+  '陸地',
+  '陸續',
+  '田徑',
+  '田野',
+  '湯圓',
+  '湯匙',
+  '歐洲',
+  '歐美',
+  '童話',
+  '童年',
+  '童軍',
+  '柳樹',
+  '楊柳',
+  '楊桃',
+  '李子',
+  '王子',
+  '王國',
+  '洪亮',
+  '洪水',
+  '江河',
+  '施壓',
+  '施工',
+  '康樂',
+  '康復',
+  '鍾愛',
+  '鐘聲',
+  '戴著',
 ]);
+
+// 姓氏字元實為前一個常見非人名詞的尾字時（如「緊張」「明白」「過程」），不應把該字當成姓氏開頭
+const NON_NAME_PREV_SURNAME_WORDS = new Set([
+  '緊張',
+  '誇張',
+  '主張',
+  '紙張',
+  '一張',
+  '兩張',
+  '幾張',
+  '明白',
+  '坦白',
+  '表白',
+  '地方',
+  '對方',
+  '雙方',
+  '前方',
+  '後方',
+  '如何',
+  '任何',
+  '為何',
+  '也許',
+  '或許',
+  '允許',
+  '感謝',
+  '謝謝',
+  '森林',
+  '樹林',
+  '兒童',
+  '男童',
+  '女童',
+  '學童',
+  '健康',
+  '過程',
+  '課程',
+  '流程',
+  '工程',
+  '行程',
+  '行李',
+  '國王',
+  '黃金',
+  '現金',
+  '獎金',
+  '時鐘',
+  '分鐘',
+  '鬧鐘',
+  '年紀',
+  '世紀',
+  '示範',
+  '模範',
+  '規範',
+  '措施',
+  '設施',
+  '實施',
+  '身高',
+  '提高',
+  '最高',
+  '很高',
+  '太高',
+  '不高',
+  '大陸',
+  '登陸',
+  '樹葉',
+  '落葉',
+  '喝湯',
+  '熱湯',
+  '騎馬',
+  '木馬',
+  '蛋黃',
+  '深藍',
+  '淺藍',
+  '配戴',
+  '師傅',
+  '子孫',
+  '橋梁',
+  '尊嚴',
+  '威嚴',
+  '其餘',
+  '體溫',
+  '氣溫',
+  '保溫',
+  '一連',
+  '就連',
+  '這周',
+  '下周',
+  '上周',
+  '村莊',
+  '笑顏',
+  '女巫',
+  '巴黎',
+  '華夏',
+  '古董',
+  '園丁',
+  '化石',
+  '寶石',
+  '鑽石',
+]);
+
+function isCjkChar(ch) {
+  return ch >= '\u4e00' && ch <= '\u9fff';
+}
+
+function maskChineseNames(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    // 跳過既有遮蔽標記（如 [同學]、[老師]、[學校]、[代號]、[個資]）
+    if (text[i] === '[') {
+      const closeIdx = text.indexOf(']', i + 1);
+      if (closeIdx !== -1 && closeIdx - i <= 8) {
+        out += text.slice(i, closeIdx + 1);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    const ch = text[i];
+    if (SURNAME_SET.has(ch)) {
+      const prevChar = i > 0 ? text[i - 1] : '';
+      let j = i + 1;
+      const hasSpace = j < text.length && (text[j] === ' ' || text[j] === '\t');
+      if (hasSpace) j += 1;
+
+      let given = '';
+      while (
+        given.length < 2 &&
+        j < text.length &&
+        isCjkChar(text[j]) &&
+        !NON_NAME_CHAR_SET.has(text[j])
+      ) {
+        given += text[j];
+        j += 1;
+      }
+
+      if (given.length >= 1) {
+        if (!hasSpace) {
+          if (prevChar && NON_NAME_PREV_SURNAME_WORDS.has(prevChar + ch)) {
+            out += ch;
+            i += 1;
+            continue;
+          }
+          const fullCandidate = ch + given;
+          if (NON_NAME_WORDS.has(fullCandidate)) {
+            out += fullCandidate;
+            i = j;
+            continue;
+          }
+          if (given.length === 2 && NON_NAME_WORDS.has(ch + given[0])) {
+            out += ch + given[0];
+            i += 2;
+            continue;
+          }
+        }
+        out += '[同學]';
+        i = j;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 
 function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -140,19 +453,15 @@ export function maskSensitiveText(rawText, runtimeTokens = {}) {
   masked = masked.replace(PHONE_RE, '[個資]');
   masked = masked.replace(ADDRESS_RE, '[個資]');
 
-  // 3. X老師 → [老師]（先於學校名稱，避免被學校名稱吞食）
-  masked = masked.replace(TEACHER_NAME_RE, '[老師]');
+  // 3. 優先完整遮蔽「姓氏＋(可選空白)＋稱謂」（先於學校名稱與一般人名，避免殘留半個稱謂字）
+  masked = masked.replace(STAFF_TITLE_RE, '[老師]');
+  masked = masked.replace(PEER_TITLE_RE, '[同學]');
 
   // 4. 學校名稱（…國小、…國中）→ [學校]
   masked = masked.replace(SCHOOL_NAME_RE, '[學校]');
 
-  // 5. 常見姓氏開頭 2~3 字人名 → [同學]
-  masked = masked.replace(NAME_AFTER_BOUNDARY_RE, (full, prefix, surname, given) => {
-    const candidate = `${surname}${given}`;
-    if (NON_NAME_BIGRAMS.has(candidate)) return full;
-    if (candidate.includes('老') || candidate.includes('師')) return full;
-    return `${prefix}[同學]`;
-  });
+  // 5. 不論前導字元，全面遮蔽「常見姓氏＋(可選空白)＋1~2 個中文字」→ [同學]
+  masked = maskChineseNames(masked);
 
   return masked;
 }

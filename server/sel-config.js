@@ -1,6 +1,7 @@
 // WithU 兒童 SEL v3 — 兒童版組態載入與統一錯誤工具（M1，預設鎖定 stub 與留存關閉）
 // 嚴禁讀取 .env* 或真實 API 金鑰。
 
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -125,6 +126,88 @@ function parseBoolEnv(raw, defaultValue) {
   return defaultValue;
 }
 
+const DEV_DEFAULT_AUTH_PEPPER = 'withu-sel-v3-local-stub-pepper';
+const MIN_AUTH_PEPPER_LENGTH = 16;
+const TRUST_PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+function isLocalHttpOrigin(origin) {
+  try {
+    const parsed = new URL(origin);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidTrustProxyToken(token) {
+  const lower = token.toLowerCase();
+  if (TRUST_PROXY_PRESETS.has(lower)) return true;
+  const parts = token.split('/');
+  if (parts.length > 2) return false;
+  const ipVersion = net.isIP(parts[0]);
+  if (ipVersion === 0) return false;
+  if (parts.length === 1) return true;
+  if (!/^\d+$/.test(parts[1])) return false;
+  const prefix = Number(parts[1]);
+  return ipVersion === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
+}
+
+export function parseTrustProxy(raw) {
+  if (raw === undefined || raw === null || raw === '') return false;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 0) {
+      throw new Error('INVALID_SEL_TRUST_PROXY: SEL_TRUST_PROXY 數字必須為非負整數。');
+    }
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'false') return false;
+    if (lower === 'true') return true;
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    const tokens = trimmed
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.length > 0 && tokens.every(isValidTrustProxyToken)) {
+      return trimmed;
+    }
+  }
+  throw new Error('INVALID_SEL_TRUST_PROXY: 不合法的 SEL_TRUST_PROXY 設定。');
+}
+
+function resolveAuthPepper(rawPepper, publicOrigin) {
+  const trimmed =
+    rawPepper === undefined || rawPepper === null ? '' : String(rawPepper).trim();
+  const localHttp = isLocalHttpOrigin(publicOrigin);
+
+  if (!localHttp) {
+    if (
+      !trimmed ||
+      trimmed === DEV_DEFAULT_AUTH_PEPPER ||
+      trimmed.length < MIN_AUTH_PEPPER_LENGTH
+    ) {
+      throw new Error(
+        `MISSING_OR_WEAK_SEL_AUTH_PEPPER: 非本機 HTTP 或 HTTPS 環境（${publicOrigin}）必須設定至少 ${MIN_AUTH_PEPPER_LENGTH} 字元且非預設值之 SEL_AUTH_PEPPER。`
+      );
+    }
+    return trimmed;
+  }
+
+  if (trimmed && trimmed.length < MIN_AUTH_PEPPER_LENGTH) {
+    throw new Error(
+      `WEAK_SEL_AUTH_PEPPER: SEL_AUTH_PEPPER 長度不可少於 ${MIN_AUTH_PEPPER_LENGTH} 字元。`
+    );
+  }
+  return trimmed || DEV_DEFAULT_AUTH_PEPPER;
+}
+
 export function loadSelConfig(overrides = {}) {
   // 啟動強制驗證唯讀安全規則模組
   assertSafetyRulesLoaded();
@@ -144,8 +227,13 @@ export function loadSelConfig(overrides = {}) {
     false
   );
 
-  const authPepper = String(
-    overrides.authPepper ?? process.env.SEL_AUTH_PEPPER ?? 'withu-sel-v3-local-stub-pepper'
+  const authPepper = resolveAuthPepper(
+    overrides.authPepper !== undefined ? overrides.authPepper : process.env.SEL_AUTH_PEPPER,
+    publicOrigin
+  );
+
+  const trustProxy = parseTrustProxy(
+    overrides.trustProxy !== undefined ? overrides.trustProxy : process.env.SEL_TRUST_PROXY
   );
 
   const teacherIpsRaw = overrides.teacherIps ?? process.env.TEACHER_IPS ?? '';
@@ -179,6 +267,7 @@ export function loadSelConfig(overrides = {}) {
     providerMode,
     freeTextRetentionEnabled,
     authPepper,
+    trustProxy,
     teacherIps: Object.freeze(teacherIps),
     timeouts,
     limits,

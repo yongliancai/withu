@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createSelApp } from '../server/sel-index.js';
+import { loadSelConfig } from '../server/sel-config.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import { buildExportCsv, escapeCsvCell } from '../server/sel-teacher-routes.js';
 import {
@@ -15,16 +16,19 @@ import {
 } from '../shared/sel-contract.js';
 
 const ORIGIN = 'https://sel.example.com';
+const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
 
-async function startAuthServer() {
+async function startAuthServer(extraOptions = {}) {
   const instance = createSelApp({
     dbPath: ':memory:',
     publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
     providerMode: 'stub',
     freeTextRetentionEnabled: false,
     silentLogs: true,
     sweepIntervalMs: 0,
     trustProxy: true,
+    ...extraOptions,
   });
 
   const server = await new Promise((resolve) => {
@@ -577,6 +581,295 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 50 欄表頭兩模式零差異、R-N-01 
     assert.ok(syntheticCsv.includes("'+cmd"));
     assert.ok(syntheticCsv.includes("'-2"));
     assert.ok(syntheticCsv.includes("'@SUM"));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('R1-FIX-3: 上線 Fail-Closed（非本機/HTTPS 缺 SEL_AUTH_PEPPER 拒啟）與 SEL_TRUST_PROXY 客戶端 IP 辨識', async () => {
+  const prevOrigin = process.env.SEL_PUBLIC_ORIGIN;
+  const prevPepper = process.env.SEL_AUTH_PEPPER;
+  const prevTrustProxy = process.env.SEL_TRUST_PROXY;
+  const prevTeacherIps = process.env.TEACHER_IPS;
+
+  try {
+    delete process.env.SEL_AUTH_PEPPER;
+    delete process.env.SEL_PUBLIC_ORIGIN;
+    delete process.env.SEL_TRUST_PROXY;
+    delete process.env.TEACHER_IPS;
+
+    // 1. 非本機 / HTTPS 缺 pepper、過短或使用開發預設值 → 必拋錯
+    assert.throws(
+      () => loadSelConfig({ publicOrigin: 'https://sel.example.com' }),
+      /SEL_AUTH_PEPPER/
+    );
+    assert.throws(
+      () => loadSelConfig({ publicOrigin: 'http://sel.example.com' }),
+      /SEL_AUTH_PEPPER/
+    );
+    assert.throws(
+      () => loadSelConfig({ publicOrigin: 'https://localhost:3100' }),
+      /SEL_AUTH_PEPPER/
+    );
+    assert.throws(
+      () =>
+        loadSelConfig({
+          publicOrigin: 'https://sel.example.com',
+          authPepper: 'withu-sel-v3-local-stub-pepper',
+        }),
+      /SEL_AUTH_PEPPER/
+    );
+    assert.throws(
+      () =>
+        loadSelConfig({
+          publicOrigin: 'https://sel.example.com',
+          authPepper: 'too-short',
+        }),
+      /SEL_AUTH_PEPPER/
+    );
+
+    // 提供足夠長度之非預設 pepper → 通過
+    const prodCfg = loadSelConfig({
+      publicOrigin: 'https://sel.example.com',
+      authPepper: 'prod-strong-secret-pepper-0123456789',
+    });
+    assert.equal(prodCfg.authPepper, 'prod-strong-secret-pepper-0123456789');
+
+    // 本機 http://localhost 與 http://127.0.0.1 允許開發預設值
+    const localCfg1 = loadSelConfig({ publicOrigin: 'http://localhost:3100' });
+    const localCfg2 = loadSelConfig({ publicOrigin: 'http://127.0.0.1:3100' });
+    assert.ok(localCfg1.authPepper.length >= 16);
+    assert.ok(localCfg2.authPepper.length >= 16);
+
+    // 2. SEL_TRUST_PROXY 環境變數解析與 X-Forwarded-For 真實客戶端 IP 辨識（含 TEACHER_IPS 與獨立 IP 桶）
+    process.env.SEL_PUBLIC_ORIGIN = 'https://sel.example.com';
+    process.env.SEL_AUTH_PEPPER = 'prod-strong-secret-pepper-0123456789';
+    process.env.SEL_TRUST_PROXY = '1';
+    process.env.TEACHER_IPS = '198.51.100.20';
+
+    const instance = createSelApp({
+      dbPath: ':memory:',
+      providerMode: 'stub',
+      freeTextRetentionEnabled: false,
+      silentLogs: true,
+      sweepIntervalMs: 0,
+    });
+    assert.equal(instance.config.trustProxy, 1);
+
+    const server = await new Promise((resolve) => {
+      const s = instance.app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    try {
+      instance.db.createClass({
+        id: 'class_601',
+        classCode: '601',
+        name: '六年一班',
+        mode: 'character_choice',
+        activeUnit: 1,
+        classroomOpen: true,
+      });
+      instance.db.createStudent({
+        classId: 'class_601',
+        studyCode: 'S601-01',
+        loginCodeHash: hashLoginCode('K7M-9P4-X2Q', instance.config.authPepper),
+      });
+      instance.db.createTeacher({
+        teacherId: 't_601',
+        role: 'class_teacher',
+        allowedClassIds: ['class_601'],
+        tokenHash: hashToken('teacher-token-601', instance.config.authPepper),
+      });
+
+      // 非白名單 X-Forwarded-For → 403 FORBIDDEN_ROLE
+      const blockedTeacher = await fetch(`${baseUrl}/api/teacher/me`, {
+        headers: {
+          Authorization: 'Bearer teacher-token-601',
+          'X-Forwarded-For': '198.51.100.99',
+        },
+      });
+      assert.equal(blockedTeacher.status, 403);
+
+      // 白名單 X-Forwarded-For → 200
+      const allowedTeacher = await fetch(`${baseUrl}/api/teacher/me`, {
+        headers: {
+          Authorization: 'Bearer teacher-token-601',
+          'X-Forwarded-For': '198.51.100.20',
+        },
+      });
+      assert.equal(allowedTeacher.status, 200);
+
+      // 不同 X-Forwarded-For 各自獨立 IP 桶：IP A 觸發學生 IP 桶限流不影響 IP B
+      const ipA = '203.0.113.10';
+      const ipB = '203.0.113.11';
+      for (let i = 0; i < 100; i += 1) {
+        const res = await fetch(`${baseUrl}/api/sel/auth/login`, {
+          method: 'POST',
+          headers: {
+            Origin: ORIGIN,
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': ipA,
+          },
+          body: JSON.stringify({ classCode: '601', loginCode: `BAD-IP-${i}` }),
+        });
+        if (i < 99) assert.equal(res.status, 401);
+        else assert.equal(res.status, 429);
+      }
+
+      const ipBLogin = await fetch(`${baseUrl}/api/sel/auth/login`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ipB,
+        },
+        body: JSON.stringify({ classCode: '601', loginCode: 'K7M-9P4-X2Q' }),
+      });
+      assert.equal(ipBLogin.status, 200, '不同 X-Forwarded-For 不可共用同一 IP 桶');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      instance.close();
+    }
+  } finally {
+    if (prevOrigin === undefined) delete process.env.SEL_PUBLIC_ORIGIN;
+    else process.env.SEL_PUBLIC_ORIGIN = prevOrigin;
+    if (prevPepper === undefined) delete process.env.SEL_AUTH_PEPPER;
+    else process.env.SEL_AUTH_PEPPER = prevPepper;
+    if (prevTrustProxy === undefined) delete process.env.SEL_TRUST_PROXY;
+    else process.env.SEL_TRUST_PROXY = prevTrustProxy;
+    if (prevTeacherIps === undefined) delete process.env.TEACHER_IPS;
+    else process.env.TEACHER_IPS = prevTeacherIps;
+  }
+});
+
+test('R1-FIX-4: 教師 Bearer 驗證失敗受教師 IP 桶限流（連續 10 次回 429 附 Retry-After 且不影響同 IP 學生）', async () => {
+  const ctx = await startAuthServer();
+  try {
+    const attackerIp = '198.51.100.88';
+    for (let i = 1; i <= 9; i += 1) {
+      const r = await ctx.req('GET', '/api/teacher/classes', {
+        headers: {
+          Authorization: 'Bearer invalid-token',
+          'X-Forwarded-For': attackerIp,
+        },
+      });
+      assert.equal(r.status, 401, `第 ${i} 次錯誤 Bearer 應回 401`);
+    }
+
+    const tenth = await ctx.req('GET', '/api/teacher/classes', {
+      headers: {
+        Authorization: 'Bearer invalid-token',
+        'X-Forwarded-For': attackerIp,
+      },
+    });
+    assert.equal(tenth.status, 429, '第 10 次錯誤 Bearer 必須觸發 429 RATE_LIMITED');
+    assert.equal(tenth.json.error.code, 'RATE_LIMITED');
+    assert.ok(Number(tenth.headers.get('retry-after')) >= 1);
+
+    // 已被擋後即使換正確 Bearer 仍直接回 429
+    const eleventhValid = await ctx.req('GET', '/api/teacher/classes', {
+      headers: {
+        Authorization: `Bearer ${ctx.teacherA.token}`,
+        'X-Forwarded-For': attackerIp,
+      },
+    });
+    assert.equal(eleventhValid.status, 429);
+    assert.equal(eleventhValid.json.error.code, 'RATE_LIMITED');
+    assert.ok(Number(eleventhValid.headers.get('retry-after')) >= 1);
+
+    // 同 IP 學生登入完全不受教師 IP 桶影響
+    const stuSameIp = await ctx.req('POST', '/api/sel/auth/login', {
+      body: { classCode: '601', loginCode: ctx.s1Code },
+      headers: { 'X-Forwarded-For': attackerIp },
+    });
+    assert.equal(stuSameIp.status, 200, '教師 Bearer IP 限流絕不可影響同 IP 學生登入');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('R1-SUGG-1 & R1-SUGG-2: Seam-2/3 迴歸、API Cache-Control: no-store 與 research_admin 必須明確 * 權限', async () => {
+  const ctx = await startAuthServer();
+  try {
+    // Seam-3: class_teacher 呼叫 GET /api/teacher/me 回 200 且帶完整 teacher 物件
+    const meRes = await ctx.req('GET', '/api/teacher/me', {
+      headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+    });
+    assert.equal(meRes.status, 200);
+    assert.deepEqual(meRes.json.teacher, {
+      teacherId: 't_601',
+      role: 'class_teacher',
+      allowedClassIds: ['class_601'],
+    });
+    assert.equal(meRes.headers.get('cache-control'), 'no-store');
+
+    // Seam-2: PATCH 更新 enabledScenarioIds 後，GET /api/teacher/classes 回傳依單元分組對照表且持久化保留
+    const patchScenarios = await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+      body: { enabledScenarioIds: ['u1_s1', 'u1_s2'] },
+    });
+    assert.equal(patchScenarios.status, 200);
+    assert.deepEqual(patchScenarios.json.class.enabledScenarios, { '1': ['u1_s1', 'u1_s2'] });
+
+    const listClasses = await ctx.req('GET', '/api/teacher/classes', {
+      headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+    });
+    assert.equal(listClasses.status, 200);
+    assert.equal(listClasses.json.classes.length, 1);
+    assert.deepEqual(listClasses.json.classes[0].enabledScenarios, { '1': ['u1_s1', 'u1_s2'] });
+
+    // API Cache-Control: no-store 保護重發登入碼與 CSV 匯出
+    const reissueRes = await ctx.req(
+      'POST',
+      '/api/teacher/classes/class_601/students/S601-01/reissue-login-code',
+      {
+        headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+        body: {},
+      }
+    );
+    assert.equal(reissueRes.status, 200);
+    assert.equal(reissueRes.headers.get('cache-control'), 'no-store');
+
+    const csvRes = await ctx.req('GET', '/api/teacher/export.csv?classId=class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+    });
+    assert.equal(csvRes.status, 200);
+    assert.equal(csvRes.headers.get('cache-control'), 'no-store');
+
+    // 建議 2: research_admin 若 allowedClassIds 為 [] 不可視為全部班級，必回 403 FORBIDDEN_CLASS_SCOPE
+    const emptyAdminToken = 'admin-empty-scope-token';
+    ctx.instance.db.createTeacher({
+      teacherId: 'admin_empty',
+      role: 'research_admin',
+      allowedClassIds: [],
+      tokenHash: hashToken(emptyAdminToken, ctx.instance.config.authPepper),
+    });
+
+    const emptyClasses = await ctx.req('GET', '/api/teacher/classes', {
+      headers: { Authorization: `Bearer ${emptyAdminToken}` },
+    });
+    assert.equal(emptyClasses.status, 200);
+    assert.deepEqual(emptyClasses.json.classes, [], 'allowedClassIds: [] 不可列出任何班級');
+
+    const emptyPatch = await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${emptyAdminToken}` },
+      body: { activeUnit: 2 },
+    });
+    assert.equal(emptyPatch.status, 403);
+    assert.equal(emptyPatch.json.error.code, 'FORBIDDEN_CLASS_SCOPE');
+
+    const emptyCsv = await ctx.req('GET', '/api/teacher/export.csv?classId=class_601', {
+      headers: { Authorization: `Bearer ${emptyAdminToken}` },
+    });
+    assert.equal(emptyCsv.status, 403);
+    assert.equal(emptyCsv.json.error.code, 'FORBIDDEN_CLASS_SCOPE');
+
+    // 對照：明確含 '*' 的 research_admin 可存取全班
+    const starClasses = await ctx.req('GET', '/api/teacher/classes', {
+      headers: { Authorization: `Bearer ${ctx.admin.token}` },
+    });
+    assert.equal(starClasses.status, 200);
+    assert.equal(starClasses.json.classes.length, 2);
   } finally {
     await ctx.close();
   }

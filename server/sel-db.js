@@ -7,59 +7,82 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 
-function openSqliteConnection(resolvedPath) {
-  // 優先使用專案既有 better-sqlite3；若本機無原生編譯檔則透明回退至 Node 22 內建 node:sqlite
-  try {
-    const BetterSqlite3 = require('better-sqlite3');
-    const raw = new BetterSqlite3(resolvedPath);
-    raw.pragma('journal_mode = WAL');
-    raw.pragma('foreign_keys = ON');
-    return {
-      driver: 'better-sqlite3',
-      raw,
-      exec: (sql) => raw.exec(sql),
-      prepare: (sql) => raw.prepare(sql),
-      transaction: (fn) => raw.transaction(fn),
-      close: () => {
-        if (raw.open) raw.close();
-      },
-      isOpen: () => raw.open,
-    };
-  } catch {
-    const { DatabaseSync } = require('node:sqlite');
-    const raw = new DatabaseSync(resolvedPath);
-    let open = true;
-    raw.exec('PRAGMA journal_mode = WAL');
-    raw.exec('PRAGMA foreign_keys = ON');
-    return {
-      driver: 'node:sqlite',
-      raw,
-      exec: (sql) => raw.exec(sql),
-      prepare: (sql) => raw.prepare(sql),
-      transaction: (fn) => (...args) => {
-        raw.exec('BEGIN');
+const FALLBACK_DRIVER_ERROR_CODES = new Set([
+  'MODULE_NOT_FOUND',
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_DLOPEN_FAILED',
+]);
+
+function isNativeDriverUnavailableError(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (FALLBACK_DRIVER_ERROR_CODES.has(err.code)) return true;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  return msg.includes('Could not locate the bindings file') || /\.node['"\s)]/i.test(msg);
+}
+
+function openNodeSqliteConnection(resolvedPath) {
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(resolvedPath);
+  let open = true;
+  raw.exec('PRAGMA journal_mode = WAL');
+  raw.exec('PRAGMA foreign_keys = ON');
+  return {
+    driver: 'node:sqlite',
+    raw,
+    exec: (sql) => raw.exec(sql),
+    prepare: (sql) => raw.prepare(sql),
+    transaction: (fn) => (...args) => {
+      raw.exec('BEGIN');
+      try {
+        const result = fn(...args);
+        raw.exec('COMMIT');
+        return result;
+      } catch (err) {
         try {
-          const result = fn(...args);
-          raw.exec('COMMIT');
-          return result;
-        } catch (err) {
-          try {
-            raw.exec('ROLLBACK');
-          } catch {
-            // ignore rollback errors
-          }
-          throw err;
+          raw.exec('ROLLBACK');
+        } catch {
+          // ignore rollback errors
         }
-      },
-      close: () => {
-        if (open) {
-          raw.close();
-          open = false;
-        }
-      },
-      isOpen: () => open,
-    };
+        throw err;
+      }
+    },
+    close: () => {
+      if (open) {
+        raw.close();
+        open = false;
+      }
+    },
+    isOpen: () => open,
+  };
+}
+
+function openSqliteConnection(resolvedPath) {
+  // 優先使用專案既有 better-sqlite3；僅於模組／原生 .node 綁定缺失時透明回退至 Node 22 內建 node:sqlite
+  let BetterSqlite3;
+  let raw;
+  try {
+    BetterSqlite3 = require('better-sqlite3');
+    raw = new BetterSqlite3(resolvedPath);
+  } catch (err) {
+    if (!isNativeDriverUnavailableError(err)) {
+      throw err;
+    }
+    return openNodeSqliteConnection(resolvedPath);
   }
+
+  raw.pragma('journal_mode = WAL');
+  raw.pragma('foreign_keys = ON');
+  return {
+    driver: 'better-sqlite3',
+    raw,
+    exec: (sql) => raw.exec(sql),
+    prepare: (sql) => raw.prepare(sql),
+    transaction: (fn) => raw.transaction(fn),
+    close: () => {
+      if (raw.open) raw.close();
+    },
+    isOpen: () => raw.open,
+  };
 }
 import {
   CLASS_MODES,

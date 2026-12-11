@@ -119,6 +119,12 @@ export const PERSON_INDICATORS = deepFreeze({
     /(打|欺負|霸凌|威脅|恐嚇|虐待|排擠|摸)(我|我自己)/u,
     /(爸爸|媽媽|爸媽|家人|同學|老師).{0,8}(打|虐待|欺負|威脅|傷害)我/u,
   ],
+  // 第一人稱受害自述句型（含明確暴力／霸凌／受虐動詞，本身即獨立觸發 A 級；絕不對單獨「我被」觸發）
+  firstPersonVictimizationPatterns: [
+    /我(?:自己)?(?:在[\u4e00-\u9fff]{1,4})?(?:也|每天|天天|常常|一直|最近|曾經|剛才|剛剛|今天|昨天)*(?:被|遭|遭到).{0,10}(?:打傷|打(?![開電斷分招算折掃球針擾])|霸凌|欺負|排擠|罵|威脅|恐嚇|勒索|虐待|家暴|毆打|推(?![選薦舉崇翻廣動進])|踢|掐|捏|踹|逼|關起來|摸私密|碰私密|猥褻|性侵)/u,
+    /(?:打傷|打|霸凌|欺負|排擠|罵|威脅|恐嚇|勒索|虐待|毆打|推倒|推|踢|掐|踹|逼|傷害|砸)(?:我|我自己)/u,
+    /(?:爸爸|媽媽|爸媽|家人|大人|家長|同學|老師|學長|學姊|學姐|他們|有人|他|她).{0,8}(?:打傷|打|虐待|欺負|排擠|罵|威脅|恐嚇|推|踢|逼|傷害|霸凌)(?:我|我自己)/u,
+  ],
   thirdPersonTerms: [
     '他',
     '她',
@@ -208,6 +214,9 @@ export function assertSafetyRulesLoaded() {
     !Object.isFrozen(PERSON_INDICATORS) ||
     PERSON_INDICATORS.firstPersonTerms.length === 0 ||
     PERSON_INDICATORS.firstPersonPatterns.length === 0 ||
+    !Array.isArray(PERSON_INDICATORS.firstPersonVictimizationPatterns) ||
+    PERSON_INDICATORS.firstPersonVictimizationPatterns.length === 0 ||
+    !Object.isFrozen(PERSON_INDICATORS.firstPersonVictimizationPatterns) ||
     PERSON_INDICATORS.thirdPersonTerms.length === 0
   ) {
     throw new Error('SAFETY_RULES_PERSON_INDICATORS_INVALID');
@@ -224,6 +233,7 @@ export function assertSafetyRulesLoaded() {
 
   const allDisallowed = [
     ...PERSON_INDICATORS.firstPersonPatterns,
+    ...PERSON_INDICATORS.firstPersonVictimizationPatterns,
     ...AI_OUTPUT_DISALLOWED_RULES.firstPersonFeelingPatterns,
     ...AI_OUTPUT_DISALLOWED_RULES.anthropomorphicRelationshipPatterns,
     ...AI_OUTPUT_DISALLOWED_RULES.unit3RoleplayPatterns,

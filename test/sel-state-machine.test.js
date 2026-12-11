@@ -9,6 +9,7 @@ import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import { CHARACTER_IDS, FIXED_TEXTS } from '../shared/sel-contract.js';
 
 const ORIGIN = 'https://sel.example.com';
+const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
 
 async function startTestServer(options = {}) {
   let currentNow = options.initialNow ?? Date.parse('2026-12-11T09:00:00+08:00');
@@ -17,6 +18,7 @@ async function startTestServer(options = {}) {
   const instance = createSelApp({
     dbPath: ':memory:',
     publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
     providerMode: 'stub',
     freeTextRetentionEnabled: false,
     silentLogs: true,

@@ -28,6 +28,9 @@ export function selSecurityHeaders(config) {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Content-Security-Policy', csp);
+    if (req.path === '/api' || req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     if (config.isHttps) {
       res.setHeader('Strict-Transport-Security', 'max-age=15552000');
     }
@@ -218,6 +221,28 @@ export function createRateLimiter({
       );
       if (pri.blocked) return pri;
       return checkBucket(teacherIpKey(clientIp), limits.TEACHER_IP.maxFailures, t);
+    },
+
+    checkTeacherIp(clientIp) {
+      const t = now();
+      return checkBucket(teacherIpKey(clientIp), limits.TEACHER_IP.maxFailures, t);
+    },
+
+    recordTeacherIpFailure(clientIp) {
+      const t = now();
+      const ip = incrementBucket(
+        teacherIpKey(clientIp),
+        limits.TEACHER_IP.maxFailures,
+        limits.TEACHER_IP.windowMs,
+        t
+      );
+      if (ip.blocked) {
+        return {
+          blocked: true,
+          retryAfterSec: ip.retryAfterSec,
+        };
+      }
+      return { blocked: false, retryAfterSec: 0 };
     },
 
     recordTeacherLoginFailure(teacherId, clientIp) {
