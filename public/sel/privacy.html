@@ -32,7 +32,7 @@
       <article class="privacy-item">
         <h2>1. 這是電腦程式，不是人</h2>
         <p>
-          畫面上的學習助手或可愛角色都是電腦程式，不是真實的人類，也不是你的朋友或心理師。它沒有真實的感受，只用來陪你一步步練習認識情緒和調適壓力。
+          畫面上的學習助手或可愛角色都是電腦程式，不是真實的人類，也不是你的朋友或心理師。它沒有真實的感受，只用來陪你一步步練習認識情緒、調適壓力、同理他人與建立人際關係。
         </p>
       </article>
 
@@ -72,10 +72,31 @@
       </article>
     </section>
 
+    <section class="card privacy-research-card" aria-labelledby="research-sampling-heading">
+      <h2 id="research-sampling-heading" class="section-heading">7. 研究模式下的 10% 加密樣本與隨時撤回同意說明</h2>
+      <p style="margin-top: 0;">
+        本系統<strong>預設不保存任何自由輸入文字</strong>。為了協助研究團隊檢核系統自動分類的準確度，只有在<strong>同時符合以下全部條件</strong>時，才會啟動小比例加密抽樣：
+      </p>
+      <ul class="privacy-research-list">
+        <li>
+          <strong>家長書面同意＋倫理核准開啟研究模式：</strong>只有在取得家長書面同意，並經研究倫理審查核准開啟研究模式後，系統才會針對「已勾選同意」的學生以 <strong>10% 機率</strong>進行抽樣；未同意學生的抽樣機率永遠為 0%。
+        </li>
+        <li>
+          <strong>先遮蔽姓名，再離線公鑰加密：</strong>被抽到的練習文字會先在系統內把可能出現的同學姓名、老師姓名、學校與個資遮蔽掉，再以研究團隊的公鑰加密留存（<strong>伺服器不存私鑰</strong>，只有研究員於離線核對時才能解密）。若當次練習觸發安全停止或未完成離場，會自動剔除不留存。
+        </li>
+        <li>
+          <strong>到期自動銷毀：</strong>加密樣本到期後會由系統自動覆寫並銷毀（伺服器端預設最長保留 <strong>30 天</strong>，最終期限以倫理審查核准為準），研究核對完成後也會提前手動銷毀。
+        </li>
+        <li>
+          <strong>隨時可請老師撤回同意並立即刪除：</strong>家長與學生在任何時候都可以向班級老師或研究團隊提出撤回同意，研究管理員會立刻停止該生後續抽樣並<strong>立即刪除</strong>既有加密樣本，完全不影響孩子照常使用本系統。
+        </li>
+      </ul>
+    </section>
+
     <section class="card card--subtle">
       <h2 class="section-heading">給家長與老師的補充說明</h2>
       <p style="margin-top: 0;">
-        若家長對課堂研究、資料保護或孩子的學習狀況有任何疑問，請直接與班級導師或研究團隊聯繫。學生遺失 9 碼登入卡時，可由班級老師於教師控制台重新發卡，舊登入碼會立即作廢。
+        若家長對課堂研究、資料保護、抽樣同意撤回或孩子的學習狀況有任何疑問，請直接與班級導師或研究團隊聯繫。學生遺失 9 碼登入卡時，可由班級老師於教師控制台重新發卡，舊登入碼會立即作廢。
       </p>
       <div class="btn-group">
         <a class="btn btn--primary" href="./index.html">回到學生練習頁</a>
@@ -83,8 +104,8 @@
     </section>
 
     <footer class="page-footer">
-      <span>WithU 兒童情緒與壓力練習系統（獨立兒童版）</span>
-      <span>最後更新：2026-12-11</span>
+      <span>WithU 兒童情緒與人際練習系統（獨立兒童版）</span>
+      <span>最後更新：2026-12-13</span>
     </footer>
   </main>
 </body>

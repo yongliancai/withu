@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WithU 情緒與壓力小練習（兒童版）</title>
+  <title>WithU 情緒與人際小練習（兒童版）</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -39,7 +39,7 @@
         </div>
       </div>
 
-      <h1 id="login-heading" class="card-title">WithU 情緒與壓力小練習</h1>
+      <h1 id="login-heading" class="card-title">WithU 情緒與人際小練習</h1>
       <p class="card-subtitle">請拿出老師發給你的「個人登入卡」，輸入班級代碼和 9 碼登入碼。</p>
 
       <div id="login-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
@@ -132,15 +132,17 @@
           <div id="neutral-guide-card" class="neutral-guide-row"></div>
         </div>
 
-        <!-- 情境選單 -->
+        <!-- 情境選單（單元 4 另顯示 4 類分組標籤） -->
         <div id="scenario-section">
           <h2 id="scenario-heading" class="section-heading">選擇今天想練習的主題</h2>
+          <p id="scenario-unit-hint" class="field-hint hidden" style="margin-bottom: 12px;"></p>
+          <div id="u4-category-tabs" class="category-tabs hidden" role="tablist" aria-label="單元 4 情境分類篩選"></div>
           <div id="scenario-list" class="scenario-list" role="group" aria-label="選擇練習主題"></div>
         </div>
 
         <div id="unit-unsupported-box" class="banner banner--info hidden">
-          <p class="banner-title">本單元將於下一階段開放</p>
-          <p style="margin: 0;">目前這個版本開放「單元 1 認識情緒」與「單元 2 調適壓力」，請由老師於教師控制台切換至單元 1 或單元 2。</p>
+          <p class="banner-title">目前無法載入這個單元</p>
+          <p style="margin: 0;">系統支援單元 1 至單元 4，請由老師於教師控制台確認本週啟用單元設定。</p>
         </div>
 
         <div class="btn-group">
@@ -150,7 +152,7 @@
       </div>
     </section>
 
-    <!-- 進行中練習畫面（U1 / U2 / 確認題） -->
+    <!-- 進行中練習畫面（單元 1–4 與確認題） -->
     <section id="view-session" class="hidden" aria-labelledby="session-step-title">
       <div id="session-reminder-card" class="banner banner--warn hidden" role="status" aria-live="polite">
         <div class="banner-row">
@@ -183,6 +185,9 @@
         </div>
 
         <div id="session-alert" class="banner hidden" role="alert" aria-live="assertive"></div>
+
+        <!-- 單元 3 故事卡／單元 4 情境卡（重整亦可還原） -->
+        <div id="session-story-card" class="story-context-card hidden" role="region" aria-label="本次練習故事與情境"></div>
 
         <!-- AI 角色引導氣泡 -->
         <div id="ai-bubble" class="ai-bubble">

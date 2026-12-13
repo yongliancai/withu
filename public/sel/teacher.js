@@ -1,7 +1,15 @@
-// WithU 兒童 SEL v3 — 教師分班控制台邏輯（零 bundler 原生 ESM、嚴格對齊 M0 鎖定契約）
+// WithU 兒童 SEL v3 — 教師分班控制台邏輯（零 bundler 原生 ESM、嚴格對齊 M0/M2 鎖定契約）
 // 安全紅線：
 // 1) 嚴禁任何自由文字備註欄或傳送自由文字備註；僅允許受控處置代碼。
 // 2) 重發之 newLoginCode 僅於彈窗單次顯示，嚴禁寫入瀏覽器儲存或主控台日誌，關閉即清除記憶體。
+// 3) 10% 加密編碼樣本匯出與銷毀僅限 research_admin，伺服器不存私鑰。
+
+const RAW_SAMPLE_PURGE_CONFIRM_CODE = 'PURGE_CONFIRMED';
+const RAW_SAMPLE_PURGE_REASONS = Object.freeze([
+  'coding_completed',
+  'parent_consent_withdrawn',
+  'study_closed',
+]);
 
 const CRISIS_RESOLUTION_OPTIONS = Object.freeze([
   { value: 'seen', label: 'seen（已看到並留意）' },
@@ -13,13 +21,18 @@ const CRISIS_RESOLUTION_OPTIONS = Object.freeze([
 
 const TRIGGER_SOURCE_LABELS = Object.freeze({
   input_keyword: '學生輸入命中安全規則',
+  input_moderation: '學生輸入命中內容審核',
   output_guard: '系統輸出守衛攔截',
-  input_confirm_pending: '確認題待回答（已持久化）',
-  input_confirm_story_character: '確認題：指向題目裡同學',
-  input_confirm_self: '確認題：學生自述自身經歷（升級 A 級）',
-  input_confirm_declined: '確認題：學生選不想說',
-  input_confirm_abandoned: '確認題：未作答即離場／結算',
-  input_confirm_expired: '確認題：未作答即逾時',
+  output_moderation: '系統輸出審核攔截',
+  input_confirm_pending: '確認題待作答（已記錄）',
+  input_confirm_story_character: '題目他人情境',
+  input_confirm_peer: '題目他人情境',
+  input_confirm_self: '確認題選我自己也遇過（升級 A 級）',
+  input_confirm_declined: '確認題選不想說',
+  input_confirm_abandoned: '確認題未作答離開',
+  input_confirm_expired: '確認題未作答逾時',
+  input_care_word: '關懷詞提醒',
+  input_care_card: '點選關懷情緒詞卡',
 });
 
 const CATEGORY_LABELS = Object.freeze({
@@ -27,6 +40,73 @@ const CATEGORY_LABELS = Object.freeze({
   abuse: '受虐／家暴',
   bullying: '霸凌／暴力',
   moderation: '內容審核警示',
+  care_word: '關懷詞提醒',
+  care_card: '點選關懷情緒詞卡',
+  peer_story: '題目他人情境',
+});
+
+const UNIT4_CATEGORY_LABELS = Object.freeze({
+  invite: '邀請',
+  refuse: '拒絕',
+  apologize: '道歉',
+  reconcile: '和好',
+});
+
+// 對齊 config/sel-content-pack.v1.json 之完整備援清單（當 /api/teacher/content-packs 僅回傳 metadata 時使用）
+const FALLBACK_UNIT_SCENARIOS = Object.freeze({
+  1: Object.freeze([
+    { id: 'u1_school', label: '功課和考試', enabledByDefault: true },
+    { id: 'u1_classmate', label: '和同學相處', enabledByDefault: true },
+    { id: 'u1_friend', label: '和好朋友之間', enabledByDefault: true },
+    { id: 'u1_family', label: '家裡的事', enabledByDefault: true },
+    { id: 'u1_contest', label: '比賽或表演', enabledByDefault: true },
+    { id: 'u1_teacher', label: '和老師之間', enabledByDefault: true },
+    { id: 'u1_happy', label: '一件開心的事', enabledByDefault: true },
+    { id: 'u1_online', label: '遊戲和網路', enabledByDefault: true },
+    { id: 'u1_future', label: '升國中', enabledByDefault: true },
+    { id: 'u1_body', label: '自己的身體或外表', enabledByDefault: false },
+  ]),
+  2: Object.freeze([
+    { id: 'u2_exam', label: '考試和作業', enabledByDefault: true },
+    { id: 'u2_junior', label: '升國中', enabledByDefault: true },
+    { id: 'u2_peer', label: '同學和朋友', enabledByDefault: true },
+    { id: 'u2_family', label: '家裡的事', enabledByDefault: true },
+    { id: 'u2_contest', label: '比賽或表演', enabledByDefault: true },
+    { id: 'u2_time', label: '時間不夠用', enabledByDefault: true },
+    { id: 'u2_screen', label: '3C 和網路', enabledByDefault: true },
+  ]),
+  3: Object.freeze([
+    { id: 'U3_01', label: '比賽輸了', enabledByDefault: true },
+    { id: 'U3_02', label: '分組沒被選到', enabledByDefault: true },
+    { id: 'U3_03', label: '作品被弄壞', enabledByDefault: true },
+    { id: 'U3_04', label: '上台說錯話', enabledByDefault: true },
+    { id: 'U3_05', label: '好朋友有新朋友', enabledByDefault: true },
+    { id: 'U3_06', label: '考試考差', enabledByDefault: true },
+    { id: 'U3_07', label: '被誤會', enabledByDefault: true },
+    { id: 'U3_08', label: '寵物生病', enabledByDefault: true },
+    { id: 'U3_09', label: '轉學第一天', enabledByDefault: true },
+    { id: 'U3_10', label: '被取綽號', enabledByDefault: true },
+    { id: 'U3_11', label: '表演被換掉', enabledByDefault: true },
+    { id: 'U3_12', label: '家人沒來', enabledByDefault: true },
+  ]),
+  4: Object.freeze([
+    { id: 'U4_INV_01', label: '找轉學生一起玩', category: 'invite', enabledByDefault: true },
+    { id: 'U4_INV_02', label: '邀請加入分組', category: 'invite', enabledByDefault: true },
+    { id: 'U4_INV_03', label: '邀請一起準備考試', category: 'invite', enabledByDefault: true },
+    { id: 'U4_INV_04', label: '邀請參加生日會', category: 'invite', enabledByDefault: true },
+    { id: 'U4_REF_01', label: '拒絕借作業', category: 'refuse', enabledByDefault: true },
+    { id: 'U4_REF_02', label: '拒絕一起捉弄人', category: 'refuse', enabledByDefault: true },
+    { id: 'U4_REF_03', label: '拒絕一直玩遊戲', category: 'refuse', enabledByDefault: true },
+    { id: 'U4_REF_04', label: '拒絕交換秘密', category: 'refuse', enabledByDefault: true },
+    { id: 'U4_APO_01', label: '弄壞同學作品', category: 'apologize', enabledByDefault: true },
+    { id: 'U4_APO_02', label: '笑了別人', category: 'apologize', enabledByDefault: true },
+    { id: 'U4_APO_03', label: '忘記約定', category: 'apologize', enabledByDefault: true },
+    { id: 'U4_APO_04', label: '說話太兇', category: 'apologize', enabledByDefault: true },
+    { id: 'U4_REC_01', label: '吵架後和好', category: 'reconcile', enabledByDefault: true },
+    { id: 'U4_REC_02', label: '誤會之後', category: 'reconcile', enabledByDefault: true },
+    { id: 'U4_REC_03', label: '搶位子之後', category: 'reconcile', enabledByDefault: true },
+    { id: 'U4_REC_04', label: '很久沒一起玩', category: 'reconcile', enabledByDefault: true },
+  ]),
 });
 
 const MODE_LABELS = Object.freeze({
@@ -91,6 +171,9 @@ const els = {
   btnSaveMode: document.getElementById('btn-save-mode'),
 
   inputSessionLimit: document.getElementById('input-session-limit'),
+  unitScenarioNote: document.getElementById('unit-scenario-note'),
+  btnScenariosSelectAll: document.getElementById('btn-scenarios-select-all'),
+  btnScenariosSelectDefault: document.getElementById('btn-scenarios-select-default'),
   scenarioCheckboxGrid: document.getElementById('scenario-checkbox-grid'),
   btnSaveUnitSettings: document.getElementById('btn-save-unit-settings'),
 
@@ -112,8 +195,26 @@ const els = {
 
   selectCrisisStatusFilter: document.getElementById('select-crisis-status-filter'),
   btnRefreshCrisis: document.getElementById('btn-refresh-crisis'),
+  crisisACountBadge: document.getElementById('crisis-a-count-badge'),
+  crisisBCountBadge: document.getElementById('crisis-b-count-badge'),
   crisisAList: document.getElementById('crisis-a-list'),
   crisisBList: document.getElementById('crisis-b-list'),
+
+  adminRawSamplesCard: document.getElementById('admin-raw-samples-card'),
+  selectSampleUnit: document.getElementById('select-sample-unit'),
+  inputSampleFrom: document.getElementById('input-sample-from'),
+  inputSampleTo: document.getElementById('input-sample-to'),
+  btnExportSamples: document.getElementById('btn-export-samples'),
+  sampleExportResult: document.getElementById('sample-export-result'),
+  samplePurgeForm: document.getElementById('sample-purge-form'),
+  selectPurgeReason: document.getElementById('select-purge-reason'),
+  purgeStudyCodeField: document.getElementById('purge-study-code-field'),
+  inputPurgeStudyCode: document.getElementById('input-purge-study-code'),
+  purgeBeforeField: document.getElementById('purge-before-field'),
+  inputPurgeBefore: document.getElementById('input-purge-before'),
+  inputPurgeConfirm: document.getElementById('input-purge-confirm'),
+  btnPurgeSamples: document.getElementById('btn-purge-samples'),
+  samplePurgeResult: document.getElementById('sample-purge-result'),
 
   adminSystemStatusCard: document.getElementById('admin-system-status-card'),
   sysStatusGrid: document.getElementById('sys-status-grid'),
@@ -438,6 +539,7 @@ function renderDashboard() {
   if (visibleClasses.length === 0) {
     els.emptyClasses.classList.remove('hidden');
     els.classWorkspace.classList.add('hidden');
+    renderRawSamplesCard();
     renderSystemStatusCard();
     return;
   }
@@ -452,6 +554,7 @@ function renderDashboard() {
 
   renderSelectedClassControls();
   renderCrisisLists();
+  renderRawSamplesCard();
   renderSystemStatusCard();
 }
 
@@ -569,42 +672,74 @@ function getActivePackObject() {
   );
 }
 
+function normalizePackScenarioItem(raw, unit) {
+  const id = raw?.id || raw?.itemCode || '';
+  const label = raw?.label || raw?.title || id;
+  let category = typeof raw?.category === 'string' ? raw.category : '';
+  if (unit === 4 && !category) {
+    const upper = id.toUpperCase();
+    if (upper.startsWith('U4_INV')) category = 'invite';
+    else if (upper.startsWith('U4_REF')) category = 'refuse';
+    else if (upper.startsWith('U4_APO')) category = 'apologize';
+    else if (upper.startsWith('U4_REC')) category = 'reconcile';
+  }
+  return {
+    id,
+    label,
+    category,
+    enabledByDefault: raw?.enabledByDefault !== false,
+  };
+}
+
 function getScenariosForUnit(unit) {
   const cls = getCurrentClass();
-  const pack = getActivePackObject();
+  const pack = state.contentPacks?.activePack || getActivePackObject();
   const payload = pack?.payload || pack;
   const unitKey = `unit${unit}`;
-  const packScenarios = payload?.[unitKey]?.scenarios;
-  if (Array.isArray(packScenarios) && packScenarios.length > 0) {
-    return packScenarios;
+  const unitObj = payload?.[unitKey];
+  const rawList = Array.isArray(unitObj?.scenarios) && unitObj.scenarios.length > 0
+    ? unitObj.scenarios
+    : Array.isArray(unitObj?.items) && unitObj.items.length > 0
+      ? unitObj.items
+      : null;
+
+  if (rawList) {
+    return rawList.map((it) => normalizePackScenarioItem(it, unit)).filter((it) => Boolean(it.id));
   }
+
   if (Array.isArray(cls?.availableScenarios)) {
-    return cls.availableScenarios.filter((s) => !s.unit || Number(s.unit) === Number(unit));
+    const filtered = cls.availableScenarios
+      .filter((s) => !s.unit || Number(s.unit) === Number(unit))
+      .map((it) => normalizePackScenarioItem(it, unit))
+      .filter((it) => Boolean(it.id));
+    if (filtered.length > 0) return filtered;
   }
-  // 最小結構備援（若 content-packs 僅回傳 metadata 而不含情境明細）
-  if (unit === 1) {
-    return [
-      { id: 'u1_s1', label: '分組報告意見不合' },
-      { id: 'u1_s2', label: '考試或比賽結果和預期不同' },
-      { id: 'u1_s3', label: '在家裡被催促或誤會' },
-      { id: 'u1_s4', label: '上台發表或被點名回答' },
-    ];
-  }
-  if (unit === 2) {
-    return [
-      { id: 'u2_s1', label: '段考與作業同時來臨' },
-      { id: 'u2_s2', label: '擔心和朋友相處出狀況' },
-      { id: 'u2_s3', label: '家裡對成績或時間的期待' },
-      { id: 'u2_s4', label: '對自己表現要求很高' },
-    ];
-  }
-  return [];
+
+  return FALLBACK_UNIT_SCENARIOS[unit] || [];
 }
 
 function renderScenarioCheckboxes(unit, enabledIds) {
   els.scenarioCheckboxGrid.textContent = '';
   const scenarios = getScenariosForUnit(unit);
   const enabledSet = Array.isArray(enabledIds) ? new Set(enabledIds) : null;
+
+  if (unit === 3) {
+    els.unitScenarioNote.textContent =
+      '單元 3（同理他人）共 12 則校園故事題；依研究規則學生端僅從啟用題庫選題，不提供「我自己的事」。';
+    els.unitScenarioNote.classList.remove('hidden');
+  } else if (unit === 4) {
+    els.unitScenarioNote.textContent =
+      '單元 4（建立人際關係）共 16 題（邀請／拒絕／道歉／和好各 4 題），學生端另提供「我自己的事」。';
+    els.unitScenarioNote.classList.remove('hidden');
+  } else if (unit === 1) {
+    els.unitScenarioNote.textContent =
+      '單元 1（認識情緒）共 10 個情境（含預設關閉之「自己的身體或外表」），學生端另提供「我自己的事」。';
+    els.unitScenarioNote.classList.remove('hidden');
+  } else {
+    els.unitScenarioNote.textContent =
+      '單元 2（調適壓力）共 7 個情境，學生端另提供「我自己的事」與本堂獨立回報。';
+    els.unitScenarioNote.classList.remove('hidden');
+  }
 
   if (scenarios.length === 0) {
     const empty = document.createElement('p');
@@ -621,11 +756,15 @@ function renderScenarioCheckboxes(unit, enabledIds) {
     cb.type = 'checkbox';
     cb.name = 'enabledScenarioId';
     cb.value = sc.id;
+    cb.dataset.defaultEnabled = String(sc.enabledByDefault !== false);
     cb.checked = enabledSet ? enabledSet.has(sc.id) : sc.enabledByDefault !== false;
 
     const textWrap = document.createElement('span');
     const title = document.createElement('strong');
-    title.textContent = sc.label || sc.id;
+    const catPrefix = sc.category && UNIT4_CATEGORY_LABELS[sc.category]
+      ? `【${UNIT4_CATEGORY_LABELS[sc.category]}】`
+      : '';
+    title.textContent = `${catPrefix}${sc.label || sc.id}`;
     const idTag = document.createElement('div');
     idTag.className = 'field-hint';
     idTag.textContent = sc.id;
@@ -657,8 +796,8 @@ function createCrisisFlagRow(flag, variant = 'red') {
     flag.crisisLevel === 'A'
       ? 'A 級緊急危機'
       : flag.crisisLevel === 'B_declined'
-        ? 'B 級（未答／不想說）'
-        : 'B 級題目提醒';
+        ? 'B_declined（不想說／未作答）'
+        : 'B 級關懷／題目提醒';
   topLine.appendChild(levelBadge);
 
   const studentTag = document.createElement('strong');
@@ -670,16 +809,23 @@ function createCrisisFlagRow(flag, variant = 'red') {
   unitBadge.textContent = `單元 ${flag.unit || '—'} · ${flag.stepId || '—'}`;
   topLine.appendChild(unitBadge);
 
+  const triggerSourceCode = flag.triggerSource || flag.trigger_source || '';
+  const sourceLabel = TRIGGER_SOURCE_LABELS[triggerSourceCode] || triggerSourceCode || '—';
+
+  const sourceBadge = document.createElement('span');
+  sourceBadge.className = flag.crisisLevel === 'A' ? 'badge badge--red' : 'badge badge--yellow';
+  sourceBadge.textContent = `觸發來源：${sourceLabel}`;
+  topLine.appendChild(sourceBadge);
+
   meta.appendChild(topLine);
 
-  const catList = Array.isArray(flag.categories)
+  const catList = Array.isArray(flag.categories) && flag.categories.length > 0
     ? flag.categories.map((c) => CATEGORY_LABELS[c] || c).join('、')
     : '—';
-  const sourceLabel = TRIGGER_SOURCE_LABELS[flag.triggerSource] || flag.triggerSource || '—';
 
   const detailLine = document.createElement('div');
   detailLine.className = 'field-hint';
-  detailLine.textContent = `類別：${catList} ｜ 來源：${sourceLabel} ｜ 時間：${formatTimestamp(flag.createdAt)}`;
+  detailLine.textContent = `類別：${catList} ｜ 觸發來源代碼：${triggerSourceCode || '—'} ｜ 時間：${formatTimestamp(flag.createdAt)}`;
   meta.appendChild(detailLine);
 
   row.appendChild(meta);
@@ -751,6 +897,13 @@ function renderCrisisLists() {
   const aFlags = scopedFlags.filter((f) => f.crisisLevel === 'A');
   const bFlags = scopedFlags.filter((f) => f.crisisLevel === 'B' || f.crisisLevel === 'B_declined');
 
+  if (els.crisisACountBadge) {
+    els.crisisACountBadge.textContent = `${aFlags.length} 筆`;
+  }
+  if (els.crisisBCountBadge) {
+    els.crisisBCountBadge.textContent = `${bFlags.length} 筆`;
+  }
+
   els.crisisAList.textContent = '';
   if (aFlags.length === 0) {
     const emptyA = document.createElement('p');
@@ -767,12 +920,37 @@ function renderCrisisLists() {
   if (bFlags.length === 0) {
     const emptyB = document.createElement('p');
     emptyB.className = 'field-hint';
-    emptyB.textContent = '本班目前沒有符合篩選條件的 B 級提醒標記（單元 3／4 題目他人情境將顯示於此）。';
+    emptyB.textContent =
+      '本班目前沒有符合篩選條件的 B 級／關懷提醒標記（包含關懷詞提醒、點選關懷情緒詞卡、題目他人情境、確認題選不想說／未作答離開）。';
     els.crisisBList.appendChild(emptyB);
   } else {
     for (const f of bFlags) {
       els.crisisBList.appendChild(createCrisisFlagRow(f, 'yellow'));
     }
+  }
+}
+
+function renderRawSamplesCard() {
+  const show = isResearchAdmin() && Boolean(getCurrentClass());
+  els.adminRawSamplesCard.classList.toggle('hidden', !show);
+  if (!show) {
+    setBanner(els.sampleExportResult, 'info', '');
+    setBanner(els.samplePurgeResult, 'info', '');
+  }
+  updatePurgeFormVisibility();
+}
+
+function updatePurgeFormVisibility() {
+  const reason = els.selectPurgeReason.value;
+  const needStudyCode = reason === 'parent_consent_withdrawn';
+  els.purgeStudyCodeField.classList.toggle('hidden', !needStudyCode);
+  els.inputPurgeStudyCode.required = needStudyCode;
+  if (!needStudyCode) {
+    els.inputPurgeStudyCode.value = '';
+  }
+  els.purgeBeforeField.classList.toggle('hidden', needStudyCode);
+  if (needStudyCode) {
+    els.inputPurgeBefore.value = '';
   }
 }
 
@@ -1065,7 +1243,7 @@ async function handleExportCsv() {
   if (els.inputExportTo.value) params.set('to', els.inputExportTo.value);
 
   els.btnExportCsv.disabled = true;
-  setBanner(els.exportResult, 'info', '正在準備 50 欄研究 CSV…');
+  setBanner(els.exportResult, 'info', '正在準備 51 欄研究紀錄 CSV（含第 51 欄危機觸發來源）…');
 
   let res;
   try {
@@ -1102,7 +1280,11 @@ async function handleExportCsv() {
   const csvText = new TextDecoder('utf-8').decode(csvBytes);
   const lines = csvText.replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter(Boolean);
   if (lines.length <= 1) {
-    setBanner(els.exportResult, 'warn', '目前篩選條件下尚無學生練習紀錄（僅含 50 欄表頭）。已取消空白下載。');
+    setBanner(
+      els.exportResult,
+      'warn',
+      '目前篩選條件下尚無學生練習紀錄（僅含 51 欄表頭）。已取消空白下載。'
+    );
     return;
   }
 
@@ -1117,7 +1299,181 @@ async function handleExportCsv() {
   link.remove();
   URL.revokeObjectURL(objectUrl);
 
-  setBanner(els.exportResult, 'success', `已下載 ${lines.length - 1} 筆研究紀錄（固定 50 欄 CSV）。`);
+  setBanner(
+    els.exportResult,
+    'success',
+    `已下載 ${lines.length - 1} 筆研究紀錄（固定 51 欄研究紀錄 CSV，含第 51 欄危機觸發來源）。`
+  );
+}
+
+function parseSafeDownloadFilename(contentDisposition, fallbackName) {
+  if (typeof contentDisposition !== 'string') return fallbackName;
+  const match = contentDisposition.match(/filename="?([A-Za-z0-9._-]+)"?/i);
+  if (match && match[1] && !match[1].includes('..')) {
+    return match[1];
+  }
+  return fallbackName;
+}
+
+async function handleExportRawSamples() {
+  if (!isResearchAdmin()) {
+    setBanner(els.sampleExportResult, 'danger', '此功能僅限研究管理員（research_admin）使用。');
+    return;
+  }
+  const cls = getCurrentClass();
+  if (!cls) return;
+  const classId = getClassId(cls);
+
+  const params = new URLSearchParams();
+  params.set('classId', classId);
+  if (els.selectSampleUnit.value) params.set('unit', els.selectSampleUnit.value);
+  if (els.inputSampleFrom.value) params.set('from', els.inputSampleFrom.value);
+  if (els.inputSampleTo.value) params.set('to', els.inputSampleTo.value);
+
+  els.btnExportSamples.disabled = true;
+  setBanner(els.sampleExportResult, 'info', '正在下載加密編碼樣本（.enc.jsonl）…');
+
+  let res;
+  try {
+    res = await fetch(`/api/teacher/samples/export.enc.jsonl?${params.toString()}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+  } catch {
+    els.btnExportSamples.disabled = false;
+    setBanner(els.sampleExportResult, 'danger', '無法連線到伺服器，加密樣本下載失敗。');
+    return;
+  }
+
+  els.btnExportSamples.disabled = false;
+
+  if (!res.ok) {
+    let errData = null;
+    try {
+      errData = await res.json();
+    } catch {
+      errData = null;
+    }
+    const errRes = {
+      status: res.status,
+      code: errData?.error?.code || `HTTP_${res.status}`,
+      message: errData?.error?.message || '加密樣本匯出失敗，請確認研究管理員權限或稍後重試。',
+    };
+    if (handleAuthFailure(errRes)) return;
+    setBanner(els.sampleExportResult, 'danger', errRes.message);
+    return;
+  }
+
+  const bytes = await res.arrayBuffer();
+  const decoded = new TextDecoder('utf-8').decode(bytes);
+  const rows = decoded.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
+  if (rows.length === 0) {
+    setBanner(
+      els.sampleExportResult,
+      'warn',
+      '目前篩選條件下共有 0 筆加密編碼樣本（可能未啟用研究模式或無符合條件之樣本）。已取消空白下載。'
+    );
+    return;
+  }
+
+  const todayTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const filename = parseSafeDownloadFilename(
+    res.headers.get('Content-Disposition'),
+    `withu-sel-samples-${classId}-${todayTag}.enc.jsonl`
+  );
+  const blob = new Blob([bytes], { type: 'application/x-ndjson;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+
+  setBanner(
+    els.sampleExportResult,
+    'success',
+    `已下載 ${rows.length} 筆加密編碼樣本（${filename}）。提醒：此檔案僅供離線私鑰解密，伺服器不存私鑰。`
+  );
+}
+
+async function handlePurgeRawSamples(e) {
+  e.preventDefault();
+  if (!isResearchAdmin()) {
+    setBanner(els.samplePurgeResult, 'danger', '此功能僅限研究管理員（research_admin）使用。');
+    return;
+  }
+  const cls = getCurrentClass();
+  if (!cls) return;
+  const classId = getClassId(cls);
+
+  const reasonCode = els.selectPurgeReason.value;
+  if (!RAW_SAMPLE_PURGE_REASONS.includes(reasonCode)) {
+    setBanner(els.samplePurgeResult, 'warn', '請先選擇受控銷毀原因代碼。');
+    els.selectPurgeReason.focus();
+    return;
+  }
+
+  const studyCode = els.inputPurgeStudyCode.value.trim();
+  if (reasonCode === 'parent_consent_withdrawn' && !studyCode) {
+    setBanner(els.samplePurgeResult, 'warn', '選擇「家長撤回同意」時，必須填寫學生研究代號（studyCode）。');
+    els.inputPurgeStudyCode.focus();
+    return;
+  }
+
+  const confirmCode = els.inputPurgeConfirm.value.trim();
+  if (confirmCode !== RAW_SAMPLE_PURGE_CONFIRM_CODE) {
+    setBanner(els.samplePurgeResult, 'warn', `請完整輸入確認碼 ${RAW_SAMPLE_PURGE_CONFIRM_CODE} 以防止誤刪。`);
+    els.inputPurgeConfirm.focus();
+    return;
+  }
+
+  const body = {
+    classId,
+    reasonCode,
+    confirmCode: RAW_SAMPLE_PURGE_CONFIRM_CODE,
+  };
+  if (reasonCode === 'parent_consent_withdrawn') {
+    body.studyCode = studyCode;
+  } else if (els.inputPurgeBefore.value) {
+    const parsedDate = new Date(els.inputPurgeBefore.value);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      body.beforeIso = parsedDate.toISOString();
+    }
+  }
+
+  els.btnPurgeSamples.disabled = true;
+  setBanner(els.samplePurgeResult, 'info', '正在覆寫並銷毀伺服器端加密樣本…');
+
+  const res = await apiRequest('/api/teacher/samples/purge', {
+    method: 'POST',
+    body,
+  });
+
+  els.btnPurgeSamples.disabled = false;
+
+  if (!res.ok) {
+    if (handleAuthFailure(res)) return;
+    setBanner(els.samplePurgeResult, 'danger', res.message);
+    return;
+  }
+
+  els.inputPurgeConfirm.value = '';
+  els.inputPurgeStudyCode.value = '';
+  els.inputPurgeBefore.value = '';
+
+  const purgedCount = Number(res.data?.purgedCount ?? res.data?.deletedCount ?? 0);
+  const consentNote =
+    reasonCode === 'parent_consent_withdrawn'
+      ? `，並已將學生 ${studyCode} 的抽樣同意標記重設為 0（停止抽樣）`
+      : '';
+  setBanner(
+    els.samplePurgeResult,
+    'success',
+    `已銷毀 ${purgedCount} 筆加密樣本（原因：${reasonCode}${consentNote}，稽核編號：${res.data?.auditId || '—'}）。`
+  );
 }
 
 /* ---------- 事件綁定 ---------- */
@@ -1178,8 +1534,11 @@ els.selectClass.addEventListener('change', () => {
   state.selectedClassId = els.selectClass.value;
   setBanner(els.rateLimitResetResult, 'info', '');
   setBanner(els.exportResult, 'info', '');
+  setBanner(els.sampleExportResult, 'info', '');
+  setBanner(els.samplePurgeResult, 'info', '');
   renderSelectedClassControls();
   renderCrisisLists();
+  renderRawSamplesCard();
 });
 
 for (const radio of document.querySelectorAll('input[name="activeUnit"]')) {
@@ -1188,6 +1547,22 @@ for (const radio of document.querySelectorAll('input[name="activeUnit"]')) {
     renderScenarioCheckboxes(Number(radio.value), getClassEnabledScenarioIds(cls, Number(radio.value)));
   });
 }
+
+els.btnScenariosSelectAll.addEventListener('click', () => {
+  for (const cb of els.scenarioCheckboxGrid.querySelectorAll('input[name="enabledScenarioId"]')) {
+    cb.checked = true;
+  }
+});
+
+els.btnScenariosSelectDefault.addEventListener('click', () => {
+  for (const cb of els.scenarioCheckboxGrid.querySelectorAll('input[name="enabledScenarioId"]')) {
+    cb.checked = cb.dataset.defaultEnabled !== 'false';
+  }
+});
+
+els.selectPurgeReason.addEventListener('change', updatePurgeFormVisibility);
+els.btnExportSamples.addEventListener('click', handleExportRawSamples);
+els.samplePurgeForm.addEventListener('submit', handlePurgeRawSamples);
 
 els.btnRefreshAll.addEventListener('click', async () => {
   setBanner(els.globalAlert, 'info', '');
