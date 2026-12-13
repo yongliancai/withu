@@ -272,7 +272,7 @@ export const RAW_SAMPLE_MIN_RATE = 0.01;
 export const RAW_SAMPLE_MAX_RATE = 0.20;
 export const RAW_SAMPLE_DEFAULT_TTL_DAYS = 30;
 export const RAW_SAMPLE_MIN_TTL_DAYS = 7;
-export const RAW_SAMPLE_MAX_TTL_DAYS = 90;
+export const RAW_SAMPLE_MAX_TTL_DAYS = 30;
 export const RAW_SAMPLE_PURGE_REASON_CODES = Object.freeze([
   'coding_completed',
   'parent_consent_withdrawn',

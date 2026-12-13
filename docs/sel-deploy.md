@@ -137,7 +137,7 @@ sel.example.edu.tw {
 
 1. **環境開關與合法抽樣率**：`FREE_TEXT_RETENTION=true` 且 `SEL_RAW_SAMPLE_RATE` 介於 `0.01`～`0.20`（預設 `0.10`，超出範圍拒絕啟動）。
 2. **離線非對稱公鑰已設定（伺服器絕不存私鑰）**：設定 `SEL_RAW_EXPORT_PUBKEY_PEM` 或 `SEL_RAW_EXPORT_PUBKEY_PATH`（限 ≥2048-bit RSA 公鑰，供 `RSA-OAEP-256+AES-256-GCM` 信封加密）；若缺設、非公鑰或 `<2048-bit`，啟動直接 Fail-Closed 拋錯。
-3. **強制到期天數已設定**：`SEL_RAW_SAMPLE_TTL_DAYS` 必為 `7`～`90` 之整數（預設 `30` 天，禁止 `0` 或無限期）；可選 `SEL_RAW_SAMPLE_UNITS`（預設 `1,2,3,4`，或依研究方案鎖定 `3,4`）。
+3. **強制到期天數已設定**：`SEL_RAW_SAMPLE_TTL_DAYS` 必為 `7`～`30` 之整數（預設 `30` 天，未匯出最長保留 30 天，與研究定義附記 2 與 `docs/sel-log-schema.md` 完全一致；禁止 `0`、超過 `30` 或無限期）；可選 `SEL_RAW_SAMPLE_UNITS`（預設 `1,2,3,4`，或依研究方案鎖定 `3,4`）。
 4. **個別學生家長同意標記**：`students.parent_sampling_consent === 1`（由受控建置 CLI 依去識別化書面同意書登錄；未同意者抽樣機率恆為 `0%`）。
 
 > [!NOTE]

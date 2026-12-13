@@ -279,6 +279,146 @@ test('item73 合成驗證集（單元 3 50 則＋單元 4 54 則／74 計分單�
   assert.equal(Number(v428First.u4_q_fit), 1);
 });
 
+// 建議 1（去重 κ 計算防高估）：明列與 server/sel-classifier.js 手冊 v1.3 prompt 判例句重合之驗證集樣本清單，
+// 供日後執行 Live OpenAI κ 時自動同時輸出「全量 κ」與「排除 prompt 判例重合樣本後之去重 κ」。
+export const UNIT3_PROMPT_OVERLAP_CASE_IDS = Object.freeze([
+  'V3_01', // 「你跑很快了」
+  'V3_04', // 「興奮」「因為比賽很好玩」
+  'V3_06', // 「站在旁邊很尷尬」「對她好一點」
+  'V3_10', // 「叫撞的人跟他道歉」
+  'V3_11', // 「無助」
+  'V3_14', // 「不要笑她」
+  'V3_15', // 「安慰她」
+  'V3_16', // 「開心／因為上台報告」
+  'V3_19', // 「跟她說話」
+  'V3_23', // 「加油」
+  'V3_24', // 「下次認真讀」
+  'V3_26', // 「相信他」
+  'V3_27', // 「沒證據」
+  'V3_30', // 「不要吵她」
+  'V3_32', // 「對她好」
+  'V3_33', // 「邀他一起吃午餐」
+  'V3_46', // 「陪他」
+]);
+
+export const UNIT4_PROMPT_OVERLAP_KEYS = Object.freeze([
+  'V4_01:first',   // 「一起玩」
+  'V4_01:rewrite', // 「去玩躲避球」
+  'V4_02:first',   // 「你下課跟我們去打躲避球啦」
+  'V4_03:rewrite', // 「人越多越好玩」
+  'V4_05:first',   // 「過來」
+  'V4_08:first',   // 「一起讀書」
+  'V4_08:rewrite', // 「一起去圖書館寫練習題」
+  'V4_13:rewrite', // 「下課教你第 3 題」
+  'V4_14:first',   // 「你自己寫啦」
+  'V4_16:first',   // 「玩別的」
+  'V4_18:first',   // 「好幼稚」
+  'V4_18:rewrite', // 「我不要」
+  'V4_19:first',   // 「週末再一起玩」
+  'V4_20:first',   // 「我要讀書」
+  'V4_20:rewrite', // 「考完再約」
+  'V4_21:first',   // 「不要一直煩我」
+  'V4_22:first',   // 「我不想說別人的秘密」「聊別的」
+  'V4_25:first',   // 「對不起」
+  'V4_25:rewrite', // 「我跑太快撞掉你的作品」
+  'V4_26:first',   // 「我幫你重做一個」
+  'V4_27:first',   // 「又不是故意的」
+  'V4_28:first',   // 「下次我不會再笑了」
+  'V4_29:first',   // 「抱歉啦」
+  'V4_30:first',   // 「誰叫你」
+  'V4_35:first',   // 「對不起」
+  'V4_36:rewrite', // 「我會注意」
+  'V4_37:first',   // 「我不該怪你」
+  'V4_38:first',   // 「和好吧」
+  'V4_38:rewrite', // 「不是你一個人的錯」
+  'V4_44:first',   // 「位子給你啦」
+  'V4_47:first',   // 「我沒有忘記你啊」
+  'V4_47:rewrite', // 「我很喜歡跟你玩」
+  'V4_50:first',   // 「我會小聲一點」
+  'V4_53:first',   // 「是我誤會了」
+  'V4_54:first',   // 「我也有責任」「我不該怪你」
+]);
+
+export function evaluateCohensKappaWithPromptDedup({
+  records,
+  overlapKeys,
+  getKey = (r) => r.key,
+  getGold = (r) => r.gold,
+  getPred = (r) => r.pred,
+}) {
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('EMPTY_EVAL_RECORDS');
+  }
+  const overlapSet = new Set(overlapKeys || []);
+  const excludedKeys = [];
+  const keptRecords = [];
+
+  for (const rec of records) {
+    const k = getKey(rec);
+    if (overlapSet.has(k)) {
+      excludedKeys.push(k);
+    } else {
+      keptRecords.push(rec);
+    }
+  }
+
+  const fullKappa = computeCohensKappa(records.map(getGold), records.map(getPred));
+  const dedupedKappa =
+    keptRecords.length > 0
+      ? computeCohensKappa(keptRecords.map(getGold), keptRecords.map(getPred))
+      : null;
+
+  return {
+    full: { n: records.length, kappa: fullKappa },
+    deduped: {
+      n: keptRecords.length,
+      excludedCount: excludedKeys.length,
+      excludedKeys,
+      kappa: dedupedKappa,
+    },
+  };
+}
+
+test('M2-R1-SUGG-1: 去重 κ 評估輔助函式同時回報全量 κ 與排除 prompt 判例重合樣本後之去重 κ', () => {
+  assert.ok(UNIT3_PROMPT_OVERLAP_CASE_IDS.includes('V3_04'));
+  assert.ok(UNIT4_PROMPT_OVERLAP_KEYS.includes('V4_08:first'));
+  assert.ok(UNIT4_PROMPT_OVERLAP_KEYS.includes('V4_20:rewrite'));
+  assert.ok(UNIT4_PROMPT_OVERLAP_KEYS.includes('V4_28:first'));
+  assert.ok(UNIT4_PROMPT_OVERLAP_KEYS.includes('V4_50:first'));
+
+  // 模擬：prompt 重合樣本全對、非重合樣本部分不一致 → 去重 κ 必低於全量 κ，防止 κ 高估
+  const mockRecords = [
+    { key: 'V4_08:first', gold: 0, pred: 0 },
+    { key: 'V4_20:rewrite', gold: 0, pred: 0 },
+    { key: 'V4_28:first', gold: 0, pred: 0 },
+    { key: 'V4_50:first', gold: 0, pred: 0 },
+    { key: 'V4_04:first', gold: 1, pred: 1 },
+    { key: 'V4_06:first', gold: 0, pred: 0 },
+    { key: 'V4_07:first', gold: 1, pred: 1 },
+    { key: 'V4_10:first', gold: 1, pred: 1 },
+    { key: 'V4_11:first', gold: 0, pred: 0 },
+    { key: 'V4_12:first', gold: 0, pred: 1 },
+    { key: 'V4_15:first', gold: 0, pred: 0 },
+    { key: 'V4_17:first', gold: 1, pred: 0 },
+  ];
+
+  const report = evaluateCohensKappaWithPromptDedup({
+    records: mockRecords,
+    overlapKeys: UNIT4_PROMPT_OVERLAP_KEYS,
+  });
+
+  assert.equal(report.full.n, 12);
+  assert.equal(report.deduped.n, 8);
+  assert.equal(report.deduped.excludedCount, 4);
+  assert.deepEqual(report.deduped.excludedKeys, [
+    'V4_08:first',
+    'V4_20:rewrite',
+    'V4_28:first',
+    'V4_50:first',
+  ]);
+  assert.ok(report.full.kappa > report.deduped.kappa, '排除必對之 prompt 重合樣本後，去重 κ 應誠實低於全量 κ');
+});
+
 // 嚴禁以 Stub 假造 Live κ 通過：Live OpenAI LLM κ >= 0.70 實測維持明確 skip
 test('AC-QUAL-01: Live OpenAI LLM 104 則成人合成驗證集逐欄 Cohen\'s κ >= 0.70 實測', (t) => {
   t.skip('Blocked Pending CEO Live OpenAI Execution Approval');

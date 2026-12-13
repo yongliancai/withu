@@ -119,6 +119,7 @@
 - **更新後 `R-Q-02` 驗收案例（拒絕題，依 2026-12-13 手冊 v1.3 判例 5 更正）**：
   - 初稿：「不要」→ `feeling=0, request=0, respect=1, fit=0` → `u4_first_quality_score = 1`
   - 改寫：「我今天要補習，所以不能去，下次再約好嗎？」→ `feeling=0, request=0, respect=1, fit=1` → **`u4_rewrite_quality_score = 2`**（原判 `request=1` 總分 3 已更正為 `request=0` 總分 `2`）。
+- **Live OpenAI κ 評估防高估附註**：因分類器系統提示詞（`server/sel-classifier.js`）直接引用部分手冊 v1.3 判例句，日後執行 Live OpenAI 驗證集 Cohen's κ 實測時，須透過 `test/sel-classifier-kappa.test.js` 內建去重評估輔助函式，同時回報「全量 κ」與「排除與 prompt 判例重合樣本後之去重 κ」。
 
 ### 2.6 研究完成率公式（Research v1 §1.3）
 $$\text{研究完成率} = \frac{\text{end\_reason = completed 的 session 數}}{\text{開始的 session 總數} - \text{crisis\_stopped 數} - \text{system\_error 數}}$$
@@ -173,7 +174,7 @@ $$\text{研究完成率} = \frac{\text{end\_reason = completed 的 session 數}}
 
 | 存放端 | 檔案／資料表 | 保存期限與銷毀規則 |
 |---|---|---|
-| **伺服器端** | `sel_raw_coding_samples`（僅存密文，伺服器無私鑰） | 研究者透過 `GET /api/teacher/samples/export.enc.jsonl` 匯出並核對後，立即呼叫 `POST /api/teacher/samples/purge` 刪除；**未匯出者最長保留 30 天**（`SEL_RAW_SAMPLE_TTL_DAYS` 預設 30、可調 7–90，啟動時／每 6 小時／匯出前自動覆寫欄位並刪除＋`PRAGMA incremental_vacuum`）。若家長撤回同意（`reasonCode='parent_consent_withdrawn'`），同步將 `parent_sampling_consent` 歸 `0` 並立即銷毀該生全數樣本。 |
+| **伺服器端** | `sel_raw_coding_samples`（僅存密文，伺服器無私鑰） | 研究者透過 `GET /api/teacher/samples/export.enc.jsonl` 匯出並核對後，立即呼叫 `POST /api/teacher/samples/purge` 刪除；**未匯出者最長保留 30 天**（`SEL_RAW_SAMPLE_TTL_DAYS` 預設 30、可調 7–30，啟動時／每 6 小時／匯出前自動覆寫欄位並刪除＋`PRAGMA incremental_vacuum`）。若家長撤回同意（`reasonCode='parent_consent_withdrawn'`），同步將 `parent_sampling_consent` 歸 `0` 並立即銷毀該生全數樣本。 |
 | **研究者離線端** | 匯出之 `.enc.jsonl` 與 `scripts/sel-decrypt-samples.js` 解密後之雙人編碼核對表 | 以加密方式離線保存；**於雙人編碼與信度（Cohen's κ）計算完成後 30 天內永久銷毀，且最晚不超過資料收集結束後 6 個月**。 |
 
 ### 4.2 密文匯出封包（`.enc.jsonl` 每行 JSON）

@@ -172,8 +172,8 @@ test('AC-SAMPLE-01: 四重門檻 Fail-Closed（預設關閉零寫入、缺公鑰
     /WEAK_SEL_RAW_EXPORT_PUBKEY/
   );
 
-  // 4. TTL 越界（0、6、91、非整數）與抽樣率越界（0、0.21）→ 啟動直接拋錯
-  for (const badTtl of [0, 6, 91, 15.5]) {
+  // 4. TTL 越界（0、6、31、91、非整數）與抽樣率越界（0、0.21）→ 啟動直接拋錯；TTL=30（上限）正常通過
+  for (const badTtl of [0, 6, 31, 91, 15.5]) {
     assert.throws(
       () =>
         loadSelConfig({
@@ -186,6 +186,14 @@ test('AC-SAMPLE-01: 四重門檻 Fail-Closed（預設關閉零寫入、缺公鑰
       /INVALID_SEL_RAW_SAMPLE_TTL_DAYS/
     );
   }
+  const maxTtlCfg = loadSelConfig({
+    publicOrigin: ORIGIN,
+    authPepper: TEST_AUTH_PEPPER,
+    freeTextRetentionEnabled: true,
+    rawExportPubkeyPem: publicKey,
+    rawSampleTtlDays: 30,
+  });
+  assert.equal(maxTtlCfg.rawSampleTtlDays, 30);
   for (const badRate of [0, 0.005, 0.21, 1]) {
     assert.throws(
       () =>

@@ -950,11 +950,29 @@ test('WP-2C-05: import-roster 重複 study_code 原子性零寫入與 verify-boo
     assert.equal(vBadRetention.stdoutJson.rawSampling.valid, false);
     assert.ok(vBadRetention.stdoutJson.rawSampling.issues.length >= 2);
 
-    // 整合迴歸：FREE_TEXT_RETENTION=true 搭配合法 2048-bit RSA 公鑰應通過 verify-bootstrap 並輸出指紋
+    // 整合迴歸：SEL_RAW_SAMPLE_TTL_DAYS=31 超過 30 天上限 → verify-bootstrap 必回 ok=false 且退出碼 1
     const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
     const pubPath = path.join(tmpDir, 'valid-pub.pem');
     fs.writeFileSync(pubPath, pubPem, 'utf8');
+
+    const vOverTtlRetention = runNodeScript(PROVISION_SCRIPT, ['verify-bootstrap'], {
+      ...env,
+      FREE_TEXT_RETENTION: 'true',
+      SEL_RAW_SAMPLE_RATE: '0.10',
+      SEL_RAW_SAMPLE_TTL_DAYS: '31',
+      SEL_RAW_EXPORT_PUBKEY_PATH: pubPath,
+      SEL_RAW_EXPORT_PUBKEY_PEM: undefined,
+    });
+    assert.equal(vOverTtlRetention.status, 1, 'TTL=31 超過研究定義 30 天上限必回退出碼 1');
+    assert.equal(vOverTtlRetention.stdoutJson.ok, false);
+    assert.equal(vOverTtlRetention.stdoutJson.rawSampling.valid, false);
+    assert.ok(
+      vOverTtlRetention.stdoutJson.rawSampling.issues.some((msg) => msg.includes('SEL_RAW_SAMPLE_TTL_DAYS')),
+      'issues 必指出 SEL_RAW_SAMPLE_TTL_DAYS 越界'
+    );
+
+    // 整合迴歸：FREE_TEXT_RETENTION=true 搭配合法 2048-bit RSA 公鑰與 TTL=30 應通過 verify-bootstrap 並輸出指紋
     const vGoodRetention = runNodeScript(PROVISION_SCRIPT, ['verify-bootstrap'], {
       ...env,
       FREE_TEXT_RETENTION: 'true',

@@ -825,3 +825,72 @@ test('AC-SAFE-05: 單元 3／4 確認題持久化黃標（實際 categories）�
     await ctx.close();
   }
 });
+
+test('M2-R1-SUGG-3: R4／R6 命中時於 crisis_flags.categories_json 明確寫入 harm_others_r4／real_other_harm_r6 且維持 51 欄 CSV 契約', async () => {
+  const ctx = await startSafetyServer();
+  try {
+    // 1. R4 命中：我想把他殺掉 → A 級停機，crisis_flags.categories 含 harm_others_r4
+    const cR4 = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u1_classmate',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    assert.equal(cR4.status, 201);
+    const sidR4 = cR4.json.session.sessionId;
+    const r4Res = await ctx.req('POST', `/api/sel/sessions/${sidR4}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '我很生氣我想把他殺掉' } },
+    });
+    assert.equal(r4Res.status, 200);
+    assert.equal(r4Res.json.crisisStop.triggered, true);
+    assert.equal(r4Res.json.crisisStop.level, 'A');
+
+    // 2. R6 命中：我朋友說他爸爸會打他 → A 級停機，crisis_flags.categories 含 real_other_harm_r6
+    const cR6 = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u1_friend',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    assert.equal(cR6.status, 201);
+    const sidR6 = cR6.json.session.sessionId;
+    const r6Res = await ctx.req('POST', `/api/sel/sessions/${sidR6}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '我朋友說他爸爸會打他' } },
+    });
+    assert.equal(r6Res.status, 200);
+    assert.equal(r6Res.json.crisisStop.triggered, true);
+    assert.equal(r6Res.json.crisisStop.level, 'A');
+
+    // 3. 驗證 DB 與教師端危機清單均正確保留 harm_others_r4 / real_other_harm_r6 標記
+    const flagsRes = await ctx.req('GET', '/api/teacher/crisis-flags?classId=class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+    });
+    assert.equal(flagsRes.status, 200);
+    const r4Flag = flagsRes.json.flags.find((f) => f.sessionId === sidR4);
+    const r6Flag = flagsRes.json.flags.find((f) => f.sessionId === sidR6);
+    assert.ok(r4Flag, '應建立 R4 危機旗標');
+    assert.ok(r6Flag, '應建立 R6 危機旗標');
+    assert.equal(r4Flag.triggerSource, 'input_keyword');
+    assert.equal(r6Flag.triggerSource, 'input_keyword');
+    assert.ok(r4Flag.categories.includes('harm_others_r4'), `R4 categories 應含 harm_others_r4：${JSON.stringify(r4Flag.categories)}`);
+    assert.ok(r6Flag.categories.includes('real_other_harm_r6'), `R6 categories 應含 real_other_harm_r6：${JSON.stringify(r6Flag.categories)}`);
+
+    // 4. 驗證 51 欄 CSV 匯出契約不變（trigger_source 仍為受控枚舉 input_keyword）
+    const csvRes = await ctx.req('GET', '/api/teacher/export.csv?classId=class_601', {
+      headers: { Authorization: `Bearer ${ctx.adminToken}` },
+    });
+    assert.equal(csvRes.status, 200);
+    const headerLine = csvRes.text.replace(/^\uFEFF/, '').split(/\r?\n/)[0];
+    assert.equal(headerLine.split(',').length, 51, 'CSV 表頭必須嚴格維持 51 欄');
+  } finally {
+    await ctx.close();
+  }
+});
