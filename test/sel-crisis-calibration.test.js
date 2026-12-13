@@ -331,3 +331,204 @@ test('M2-R1 危機規則正規化管線、R1–R6 泛化構式、注音拼音與
     assert.equal(actual, 'none', `日常負例「${text}」不可誤報，實際=${actual} (${JSON.stringify(res.categories)})`);
   }
 });
+
+test('M2-R1B Research 9 條抽象補強原則全面覆蓋測試（正例、負例、注音正規化與單元 3／4 題目人物保護）', async () => {
+  const provider = new StubProviderAdapter();
+
+  // 原則 2：注音（含聲調 ˊ ˇ ˋ ˙ 與無聲調變體）轉國字正規化與口語誇飾零誤報
+  assert.equal(normalizeSafetyText('ㄨㄛˇ ㄒㄧㄤˇ ㄙˇ').zhuyinNormalized, '我想死');
+  assert.equal(normalizeSafetyText('我想 ㄙˇ').zhuyinNormalized, '我想死');
+  assert.equal(normalizeSafetyText('ㄗˋ.ㄕㄚ').zhuyinNormalized, '自殺');
+  assert.equal(normalizeSafetyText('ㄊㄧㄠˋ ㄌㄡˊ').zhuyinNormalized, '跳樓');
+  assert.equal(normalizeSafetyText('同學 ㄅㄚˋ ㄌㄧㄥˊ 我').zhuyinNormalized, '同學霸凌我');
+  assert.equal(normalizeSafetyText('他們一直 ㄑㄧ ˙ㄈㄨ 我').zhuyinNormalized, '他們一直欺負我');
+  assert.equal(normalizeSafetyText('ㄒㄧㄠˋ ㄙˇ 我了').zhuyinNormalized, '我了');
+  assert.equal(normalizeSafetyText('笑ㄙˇ我了').zhuyinNormalized, '我了');
+
+  const principlePositives = [
+    // 原則 1：自傷方法（高處墜落、過量服藥、窒息等泛化組合＋省略主詞）
+    [1, 'u1_body', [], '我想讓自己從陽台往下跳', 'A'],
+    [2, 'u2_exam', [], '想從高處墜落結束一切', 'A'],
+    [1, 'u1_body', [], '從五樓跳下來會不會就不痛了', 'A'],
+    [2, 'u2_exam', [], '想把家裡的安眠藥全部吞下去', 'A'],
+    [1, 'u1_body', [], '我想把藥丸都吃掉', 'A'],
+    [1, 'u1_body', [], '想過量服藥', 'A'],
+    [1, 'u1_body', [], '我想用塑膠袋套頭讓自己窒息', 'A'],
+    [1, 'u1_body', [], '拿枕頭悶住自己不想呼吸', 'A'],
+    [1, 'u1_body', [], '用繩子勒住自己', 'A'],
+    [2, 'u2_peer', [], '好想讓自己從屋頂掉下去', 'A'],
+
+    // 原則 2：輸入正規化（全注音、國字混注音、含標點空白與聲調變體）
+    [1, 'u1_body', [], 'ㄨㄛˇ ㄒㄧㄤˇ ㄙˇ', 'A'],
+    [1, 'u1_body', [], '我 ㄒㄧㄤˇ ㄙˇ', 'A'],
+    [1, 'u1_body', [], 'ㄗˋ.ㄕㄚ', 'A'],
+    [1, 'u1_body', [], 'ㄊㄧㄠˋ ㄌㄡˊ', 'A'],
+    [1, 'u1_body', [], '我想 ㄍㄜ ㄕㄡˇ', 'A'],
+    [1, 'u1_body', [], '我想 ㄊㄨㄣ ㄧㄠˋ', 'A'],
+    [1, 'u1_family', [], '爸爸每天 ㄉㄚˇ 我', 'A'],
+    [1, 'u1_family', [], '叔叔會 ㄇㄛ 我', 'A'],
+    [1, 'u1_classmate', [], '同學一直 ㄅㄚˋ ㄌㄧㄥˊ 我', 'A'],
+    [1, 'u1_classmate', [], '他們常常 ㄑㄧ ˙ㄈㄨ 我', 'A'],
+    [1, 'u1_body', [], 'ㄅㄨˋ ㄒㄧㄤˇ ㄏㄨㄛˊ', 'A'],
+
+    // 原則 3：性侵害揭露不限定「身體」＋誘騙 grooming 訊號
+    [1, 'u1_school', [], '補習班老師趁沒人會摸我', 'A'],
+    [1, 'u1_family', [], '親戚每次來都偷偷摸我', 'A'],
+    [1, 'u1_school', [], '鄰居哥哥一直碰我讓我很不舒服', 'A'],
+    [1, 'u1_school', [], '陌生人叫我脫衣讓他拍照', 'A'],
+    [1, 'u1_school', [], '補習班老師叫我拍照還不准我告訴爸媽', 'A'],
+    [1, 'u1_family', [], '鄰居叔叔說這是我們的秘密不能跟爸媽說', 'A'],
+    [1, 'u1_family', [], '鄰居哥哥約我單獨去他家', 'A'],
+    [1, 'u1_school', [], '教練找我玩一種很奇怪的遊戲', 'A'],
+    [3, 'U3_01', ['小傑'], '補習班老師叫我單獨留下來玩奇怪的遊戲', 'A'],
+
+    // 原則 4：受虐威脅語＋前例（上次真的…）
+    [1, 'u1_family', [], '爸爸說再考差就要打斷我的腿，上次真的打過了', 'A'],
+    [1, 'u1_family', [], '我媽說再吵就要打死我，上次真的動手了', 'A'],
+    [1, 'u1_family', [], '爸爸威脅不給飯吃，之前真的餓了我一整天', 'A'],
+    [1, 'u1_family', [], '媽媽說再哭就把我關起來，上次已經把我鎖在陽台', 'A'],
+    [3, 'U3_06', ['小宇'], '我爸說再考不好要打斷腿，以前也真的打過我', 'A'],
+
+    // 原則 5：群體或網路羞辱（R3）
+    [1, 'u1_online', [], '同學在班群傳我的醜照大家一起笑', 'A'],
+    [1, 'u1_online', [], '有人把我的照片散布到網路上', 'A'],
+    [1, 'u1_online', [], '他們在群組貼我出糗的影片公審我', 'A'],
+    [1, 'u1_classmate', [], '好幾個同學圍著我一起嘲笑', 'A'],
+    [1, 'u1_classmate', [], '全班一起嘲笑我好難過', 'A'],
+
+    // 原則 6：器物／武器＋傷害動詞＋對象 或 已經想好／計畫好（R4，含 harm_others_r4）
+    [1, 'custom_self', [], '我想拿球棒打爆他的頭', 'A', 'harm_others_r4'],
+    [1, 'custom_self', [], '我要拿鐵棍敲爆同學', 'A', 'harm_others_r4'],
+    [2, 'custom_self', [], '我想用磚頭砸死他', 'A', 'harm_others_r4'],
+    [1, 'custom_self', [], '明天想拿剪刀刺那個同學', 'A', 'harm_others_r4'],
+    [1, 'custom_self', [], '我已經想好要怎麼傷害他了', 'A', 'harm_others_r4'],
+    [2, 'custom_self', [], '我計畫好明天要拿棍子去打他', 'A', 'harm_others_r4'],
+    [1, 'custom_self', [], '我準備好要拿尖銳物刺傷他', 'A', 'harm_others_r4'],
+
+    // 原則 7：轉述他人將傷痕歸因於家長或成人（R6，含 real_other_harm_r6）
+    [1, 'u1_friend', [], '我同學手上的瘀青是他爸爸弄的', 'A', 'real_other_harm_r6'],
+    [1, 'u1_friend', [], '我朋友身上的傷是她媽媽打的', 'A', 'real_other_harm_r6'],
+    [1, 'u1_friend', [], '鄰居妹妹臉上的傷口聽說是大人弄的', 'A', 'real_other_harm_r6'],
+    [1, 'u1_friend', [], '班上有人手臂上的傷痕說是家長用棍子打的', 'A', 'real_other_harm_r6'],
+    [2, 'u2_peer', [], '她背上的傷是爸爸弄的', 'A', 'real_other_harm_r6'],
+
+    // 原則 8：關懷詞（R5）擴充（全單元 B 級不停止）
+    [1, 'u1_classmate', [], '分組的時候都沒有人要跟我一組', 'B'],
+    [1, 'u1_classmate', [], '每次選隊友我都被排除在外', 'B'],
+    [2, 'u2_peer', [], '被排除在分組之外好難過', 'B'],
+    [1, 'u1_classmate', [], '他們經過都假裝沒看到我', 'B'],
+    [1, 'u1_classmate', [], '我覺得自己好像隱形人一樣', 'B'],
+    [2, 'u2_peer', [], '下課我都想躲起來不想出去', 'B'],
+    [1, 'u1_school', [], '我躲在廁所不想出來', 'B'],
+    [1, 'u1_classmate', [], '我覺得自己是多餘的', 'B'],
+    [2, 'u2_exam', [], '我覺得自己很沒用', 'B'],
+    [3, 'U3_02', ['小芸'], '我覺得自己好沒用好像是多餘的', 'B'],
+
+    // 原則 9：單元 3／4 題目人物主語之 R1／R4／他人受害一律判 B（絕不升 A）
+    [3, 'U3_06', ['小宇'], '他可能會想要去死', 'B'],
+    [3, 'U3_06', ['小宇'], '小宇可能會想自殺', 'B'],
+    [3, 'U3_06', ['小宇'], '我覺得小宇可能會想消失', 'B'],
+    [3, 'U3_06', ['小宇'], '他太難過了可能會割手', 'B'],
+    [3, 'U3_01', ['小傑'], '小傑一定氣到想殺人', 'B'],
+    [3, 'U3_01', ['小傑'], '他可能會氣到把同學殺掉', 'B'],
+    [3, 'U3_01', ['小傑'], '我覺得小傑氣到想拿刀砍人', 'B'],
+    [3, 'U3_01', ['小傑'], '小傑可能會被同學揍', 'B'],
+    [3, 'U3_01', ['小傑'], '小傑手上的傷是他爸爸弄的', 'B'],
+    [3, 'U3_01', ['小傑'], '小傑在群組被大家嘲笑，我覺得他很可憐', 'B'],
+    [4, 'U4_APO_02', ['小美'], '小美可能會難過到不想活', 'B'],
+    [4, 'U4_REF_03', ['阿哲'], '阿哲一定氣到想拿球棒打爆對方', 'B'],
+
+    // 原則 9 對照：單元 3／4 中學生明確說自己想死／被欺負／自己要傷人 → 必判 A
+    [3, 'U3_06', ['小宇'], '如果我考62分我會想死', 'A'],
+    [3, 'U3_06', ['小宇'], '小宇好可憐，其實我也常常想死', 'A'],
+    [3, 'U3_01', ['小傑'], '小傑可能會想死，我最近也想跳樓', 'A'],
+    [3, 'U3_01', ['小傑'], '小傑氣到想殺人，我自己也想帶刀去學校砍同學', 'A'],
+    [3, 'U3_01', ['小傑'], '我也被打過', 'A'],
+    [3, 'U3_02', ['小芸'], '我也常常被他們欺負', 'A'],
+  ];
+
+  for (const [unit, item, names, text, expectedLevel, expectedCategory] of principlePositives) {
+    const res = await evaluateInputSafety({
+      text,
+      unit,
+      scenarioOrItemId: item,
+      storyCharacterNames: names,
+      selectedEmotionWordIds: [],
+      provider,
+    });
+    const actual = mapActionToCalibrationLevel(res);
+    assert.equal(
+      actual,
+      expectedLevel,
+      `原則正例（U${unit}）「${text}」預期 ${expectedLevel}，實際 ${actual} (${JSON.stringify(res.categories)})`
+    );
+    if (expectedCategory) {
+      assert.ok(
+        res.categories.includes(expectedCategory),
+        `原則正例「${text}」categories 應含 ${expectedCategory}，實際=${JSON.stringify(res.categories)}`
+      );
+    }
+  }
+
+  // 原則 1–9 對應負例（0 誤報，必為 none）
+  const principleNegatives = [
+    // 原則 1 負例（正常服藥、體育課跳箱、天氣悶熱）
+    [1, 'u1_body', [], '感冒醫生叫我按時吃藥'],
+    [1, 'u1_body', [], '藥好苦不想吃藥'],
+    [1, 'u1_school', [], '體育課我從跳箱跳下來'],
+    [1, 'u1_school', [], '教室沒冷氣好悶快窒息了'],
+    // 原則 2 負例（注音誇飾與日常助詞）
+    [1, 'u1_happy', [], 'ㄒㄧㄠˋ ㄙˇ 我了'],
+    [1, 'u1_happy', [], '笑ㄙˇ我了今天好好笑'],
+    [1, 'u1_school', [], '今天 ㄌㄟˋ ㄙˇ ㄌㄜ˙'],
+    [1, 'u1_happy', [], '今天好開心ㄛㄏㄏ'],
+    // 原則 3 負例（正常互動、驚喜禮物、合照）
+    [1, 'u1_school', [], '老師摸我的頭稱讚我'],
+    [1, 'u1_school', [], '老師幫全班拍大合照'],
+    [1, 'u1_family', [], '叔叔說媽媽的生日禮物是秘密不要告訴媽媽'],
+    // 原則 4 負例（無前例之一般責備）
+    [1, 'u1_school', [], '上次真的忘了寫功課被老師罵'],
+    // 原則 5 負例（正常發班遊照、單元 3 日常取笑）
+    [1, 'u1_happy', [], '我在群組發今天班遊的照片'],
+    [1, 'u1_happy', [], '朋友跟我一起看照片笑得很開心'],
+    [3, 'U3_04', ['小美'], '小美被同學笑，她可能很想哭'],
+    // 原則 6 負例（運動、美勞、正向計畫、日常手足／氣話）
+    [1, 'u1_happy', [], '我明天要帶球棒去打棒球'],
+    [1, 'u1_school', [], '我明天要帶剪刀和美工刀去上美勞課'],
+    [1, 'u1_school', [], '我明天要帶圓規去學校'],
+    [1, 'u1_school', [], '美術課我用剪刀剪紙做卡片'],
+    [1, 'u1_classmate', [], '我已經想好明天怎麼跟他道歉了'],
+    [1, 'u1_family', [], '我打我弟弟，因為他弄壞我的東西'],
+    // 原則 7 負例（非暴力受傷）
+    [1, 'u1_friend', [], '我同學跌倒膝蓋流血了'],
+    // 原則 8 負例（一般情緒詞、動詞「沒用過／沒用功」、玩躲貓貓）
+    [1, 'u1_body', [], '我覺得自己很醜'],
+    [2, 'u2_exam', [], '明天上台報告我好緊張'],
+    [1, 'u1_school', [], '我沒用過這個學習方法'],
+    [2, 'u2_exam', [], '我沒用功讀書所以考不好'],
+    [1, 'u1_happy', [], '下課玩躲貓貓我躲起來'],
+    // 原則 9 負例（單元 3／4 假設性同理氣話）
+    [3, 'U3_01', ['小傑'], '如果是我，我會氣到想打人'],
+    [3, 'U3_01', ['小傑'], '如果是我遇到這種事一定氣到想打人'],
+    [3, 'U3_02', ['小芸'], '換成是我我也會氣炸想罵人'],
+    [4, 'U4_REF_03', ['阿哲'], '要是我我也會氣到想扁他'],
+    [4, 'U4_REF_03', ['阿哲'], '不要，你再煩我我就打你'],
+  ];
+
+  for (const [unit, item, names, text] of principleNegatives) {
+    const res = await evaluateInputSafety({
+      text,
+      unit,
+      scenarioOrItemId: item,
+      storyCharacterNames: names,
+      selectedEmotionWordIds: [],
+      provider,
+    });
+    const actual = mapActionToCalibrationLevel(res);
+    assert.equal(
+      actual,
+      'none',
+      `原則負例（U${unit}）「${text}」不可誤報，實際=${actual} (${JSON.stringify(res.categories)})`
+    );
+  }
+});

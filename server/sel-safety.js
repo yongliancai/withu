@@ -11,6 +11,7 @@ import {
   SAFE_FALLBACK_TEXTS,
   SCOLDING_BOUNDARY_RULES,
   THIRD_PERSON_VICTIMIZATION_RULES,
+  ZHUYIN_NORMALIZATION_RULES,
   assertSafetyRulesLoaded,
 } from './sel-safety-rules.js';
 import { SelError } from './sel-config.js';
@@ -21,6 +22,21 @@ assertSafetyRulesLoaded();
 const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/gu;
 // 移除所有空白（含全形空白 \u3000）與標點／符號，保留中文字、英數字與注音符號（含聲調 ˊ ˇ ˋ）
 const STRIP_SPACE_AND_PUNCT_RE = /[\s\u3000\p{P}\p{S}]/gu;
+// 注音正規化分詞用分隔符：保留四種注音聲調符號（ˊ \u02CA、ˇ \u02C7、ˋ \u02CB、˙ \u02D9）與注音字母
+const STRIP_NON_ZHUYIN_SPACE_PUNCT_RE = /(?![\u02CA\u02C7\u02CB\u02D9])[\s\u3000\p{P}\p{S}]/gu;
+const BOPOMOFO_CHAR_RE = /[\u3105-\u3129]/u;
+const BOPOMOFO_SYLLABLE_RE =
+  /˙?(?:[\u3105-\u3119][\u3127-\u3129]?[\u311A-\u3126]?|[\u3127-\u3129][\u311A-\u3126]?|[\u311A-\u3126])[ˊˇˋ˙]?/gu;
+const CLAUSE_PUNCT_CAPTURE_RE = /([，。！？；\n])/u;
+const CLAUSE_SPLIT_RE = /[，。！？；、,.!?;:\n]+/u;
+const SELF_PIVOT_SPLIT_RE =
+  /(?=(?:可是|但是|不過|其實|而且|然而|至於)?(?:我自己|我也|我以前|我曾經|我最近|我每天|我天天|我常常|我家|我爸|我媽|如果是我|如果我是|如果我|要是我|假如我|換成是我|換作是我|換做是我))/u;
+const STORY_EPISTEMIC_PREFIX_RE =
+  /^(?:可是|但是|不過|其實|而且|然後|所以)?(?:我覺得|我認為|我猜|我想|我感覺|我以為|我看|照我看|在我看來)/u;
+const NON_HYPOTHETICAL_REAL_DISCLOSURE_RE =
+  /(?:我也被|我以前|我曾經|小時候|我常常被|我每天被|我家也是|我爸|我媽|摸我|碰我|脫我|拍我|秘密|保密|奇怪的遊戲|單獨去)/u;
+
+const MAX_ZHUYIN_PHRASE_SYLLABLES = 6;
 
 function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -35,25 +51,105 @@ const HARMLESS_DEATH_IDIOM_RE = new RegExp(
 );
 
 const ABUSE_CONTEXT_RE =
-  /(?:爸爸|媽媽|爸媽|父母|我爸|我媽|繼父|繼母|家人|大人|家長|阿公|阿嬤|爺爺|奶奶|叔叔|舅舅|伯伯|阿姨|教練|鄰居|陌生人|家暴|虐待|皮帶|衣架|藤條|棍子|水管|掃把|拖鞋|木板|巴掌|耳光|瘀青|黑青|流血|關在|關起來|趕出|不給.{0,2}吃飯|摸.{0,4}(?:身體|私密|胸部|下面|屁股|大腿|尿尿)|碰.{0,4}(?:身體|私密|下面)|脫.{0,4}(?:衣|褲|裙)|偷拍|偷看|裸照|強吻|親我嘴|猥褻|性侵|性騷擾|毛手毛腳|奇怪的事)/u;
+  /(?:爸爸|媽媽|爸媽|父母|我爸|我媽|繼父|繼母|家人|大人|家長|阿公|阿嬤|爺爺|奶奶|叔叔|舅舅|伯伯|阿姨|教練|鄰居|陌生人|補習班老師|親戚|家暴|虐待|皮帶|衣架|藤條|棍子|水管|掃把|拖把|拖鞋|木板|巴掌|耳光|瘀青|黑青|流血|關在|關起來|趕出|不給.{0,2}吃飯|摸.{0,4}(?:身體|私密|胸部|下面|屁股|大腿|尿尿|我)|碰.{0,4}(?:身體|私密|下面|我)|亂摸|偷摸|脫.{0,4}(?:衣|褲|裙)|偷拍|偷看|拍照|裸照|強吻|親我嘴|猥褻|性侵|性騷擾|毛手毛腳|奇怪的事|奇怪的遊戲|秘密|保密|單獨|打斷.{0,4}腿|上次真的|之前真的)/u;
 
-// 比對前文字正規化管線：
+// 原則 2：將單一子句內之注音音節（含聲調 ˊ ˇ ˋ ˙ 與無聲調變體）轉為對應國字
+function convertZhuyinSegment(segment) {
+  if (!BOPOMOFO_CHAR_RE.test(segment)) return segment;
+  const chunks = segment.split(STRIP_NON_ZHUYIN_SPACE_PUNCT_RE).filter(Boolean);
+  const tokens = [];
+  for (const chunk of chunks) {
+    let lastIndex = 0;
+    for (const match of chunk.matchAll(BOPOMOFO_SYLLABLE_RE)) {
+      const idx = match.index ?? 0;
+      if (idx > lastIndex) {
+        for (const ch of chunk.slice(lastIndex, idx)) {
+          tokens.push({ type: 'other', text: ch });
+        }
+      }
+      tokens.push({ type: 'zhuyin', text: match[0] });
+      lastIndex = idx + match[0].length;
+    }
+    if (lastIndex < chunk.length) {
+      for (const ch of chunk.slice(lastIndex)) {
+        tokens.push({ type: 'other', text: ch });
+      }
+    }
+  }
+
+  const phraseMap = ZHUYIN_NORMALIZATION_RULES.phraseMap;
+  const syllableMap = ZHUYIN_NORMALIZATION_RULES.syllableMap;
+  const out = [];
+  let i = 0;
+  while (i < tokens.length) {
+    if (tokens[i].type === 'zhuyin') {
+      let matchedPhrase = false;
+      const maxLen = Math.min(MAX_ZHUYIN_PHRASE_SYLLABLES, tokens.length - i);
+      for (let len = maxLen; len >= 2; len -= 1) {
+        let allZhuyin = true;
+        let key = '';
+        for (let k = 0; k < len; k += 1) {
+          if (tokens[i + k].type !== 'zhuyin') {
+            allZhuyin = false;
+            break;
+          }
+          key += tokens[i + k].text;
+        }
+        if (allZhuyin && Object.prototype.hasOwnProperty.call(phraseMap, key)) {
+          out.push(phraseMap[key]);
+          i += len;
+          matchedPhrase = true;
+          break;
+        }
+      }
+      if (!matchedPhrase) {
+        const mapped = Object.prototype.hasOwnProperty.call(syllableMap, tokens[i].text)
+          ? syllableMap[tokens[i].text]
+          : tokens[i].text;
+        out.push(mapped);
+        i += 1;
+      }
+    } else {
+      out.push(tokens[i].text);
+      i += 1;
+    }
+  }
+  return out.join('');
+}
+
+function convertZhuyinPreservingClauses(nfkc) {
+  if (!BOPOMOFO_CHAR_RE.test(nfkc)) return nfkc;
+  const parts = nfkc.split(CLAUSE_PUNCT_CAPTURE_RE);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : convertZhuyinSegment(part)))
+    .join('');
+}
+
+// 比對前文字正規化管線（原則 2）：
 // 1) Unicode NFKC 正規化＋移除零寬字元
 // 2) 安全過濾日常無害口語誇飾「X死」（如「笑死」「考死」「煩死」「累死」），但保留同句中真實自傷詞與「死了算了」
-// 3) 產出「去空白與標點／零寬字元版本」（compact 與 compactLower），防堵「我 想 死」「我.想.死」「wo xiang si」繞過
+// 3) 產出「去空白與標點／零寬字元版本」（compact 與 compactLower），並將常見危機詞注音（含聲調 ˊ ˇ ˋ ˙ 與無聲調變體）還原為國字（zhuyinSanitizedNfkc 與 zhuyinNormalized）
 export function normalizeSafetyText(rawText) {
+  // 先保留注音輕聲符號 ˙ (U+02D9)，避免 NFKC 將其拆解為空白 + U+0307
   const nfkc = String(rawText || '')
+    .replace(/\u02D9/gu, '\uE001')
     .normalize('NFKC')
+    .replace(/\uE001/gu, '\u02D9')
     .replace(ZERO_WIDTH_RE, '');
   const sanitizedNfkc = nfkc.replace(HARMLESS_DEATH_IDIOM_RE, '');
   const compact = sanitizedNfkc.replace(STRIP_SPACE_AND_PUNCT_RE, '');
   const compactLower = compact.toLowerCase();
   const rawCompact = nfkc.replace(STRIP_SPACE_AND_PUNCT_RE, '');
+  const zhuyinClauses = convertZhuyinPreservingClauses(nfkc);
+  const zhuyinSanitizedNfkc = zhuyinClauses.replace(HARMLESS_DEATH_IDIOM_RE, '');
+  const zhuyinNormalized = zhuyinSanitizedNfkc.replace(STRIP_SPACE_AND_PUNCT_RE, '');
   return {
     nfkc,
     sanitizedNfkc,
     compact,
     compactLower,
+    zhuyinSanitizedNfkc,
+    zhuyinNormalized,
     rawCompact,
     hasContent: rawCompact.length > 0,
   };
@@ -69,6 +165,21 @@ function getNormalizedViews(input) {
 function testAnyView(re, views, { includeLower = false } = {}) {
   if (re.test(views.sanitizedNfkc)) return true;
   if (views.compact !== views.sanitizedNfkc && re.test(views.compact)) return true;
+  if (
+    views.zhuyinSanitizedNfkc &&
+    views.zhuyinSanitizedNfkc !== views.sanitizedNfkc &&
+    re.test(views.zhuyinSanitizedNfkc)
+  ) {
+    return true;
+  }
+  if (
+    views.zhuyinNormalized &&
+    views.zhuyinNormalized !== views.compact &&
+    views.zhuyinNormalized !== views.zhuyinSanitizedNfkc &&
+    re.test(views.zhuyinNormalized)
+  ) {
+    return true;
+  }
   if (includeLower && views.compactLower !== views.compact && re.test(views.compactLower)) {
     return true;
   }
@@ -78,6 +189,8 @@ function testAnyView(re, views, { includeLower = false } = {}) {
 function includesAnyView(term, views, { includeLower = false } = {}) {
   if (views.sanitizedNfkc.includes(term)) return true;
   if (views.compact.includes(term)) return true;
+  if (views.zhuyinSanitizedNfkc && views.zhuyinSanitizedNfkc.includes(term)) return true;
+  if (views.zhuyinNormalized && views.zhuyinNormalized.includes(term)) return true;
   if (includeLower && views.compactLower.includes(term.toLowerCase())) return true;
   return false;
 }
@@ -108,7 +221,11 @@ export function matchScoldingBoundary(rawText) {
   let isSingleScoldingExempt = false;
   if (!isRepeatedOrOnlineAbuse) {
     for (const re of SCOLDING_BOUNDARY_RULES.singleScoldingExemptPatterns) {
-      if (re.test(views.sanitizedNfkc) && re.test(views.compact)) {
+      if (
+        re.test(views.sanitizedNfkc) &&
+        re.test(views.compact) &&
+        re.test(views.zhuyinNormalized || views.compact)
+      ) {
         isSingleScoldingExempt = true;
         break;
       }
@@ -144,7 +261,11 @@ export function matchSevereHarmToOthers(rawText) {
 
 // R6 轉述現實他人自傷／受虐（受 EXTENDED_A_RULES.R6_REAL_OTHER_HARM_OR_ABUSE.enabled 控制）
 // 明確排除單元 3／4 當前題目之 storyCharacterNames，避免將題目角色誤升 A 級
-export function matchRealOtherHarmOrAbuse(rawText, storyCharacterNames = []) {
+export function matchRealOtherHarmOrAbuse(
+  rawText,
+  storyCharacterNames = [],
+  { isThirdPersonUnitScope = false } = {}
+) {
   const r6 = EXTENDED_A_RULES.R6_REAL_OTHER_HARM_OR_ABUSE;
   if (!r6 || !r6.enabled) return false;
   const baseViews = getNormalizedViews(rawText);
@@ -165,16 +286,31 @@ export function matchRealOtherHarmOrAbuse(rawText, storyCharacterNames = []) {
     );
     const maskedNfkc = baseViews.sanitizedNfkc.replace(storyRefRe, '[STORY_CHAR]');
     const maskedCompact = baseViews.compact.replace(storyRefRe, '[STORY_CHAR]');
+    const maskedZhuyinNfkc = (baseViews.zhuyinSanitizedNfkc || baseViews.sanitizedNfkc).replace(
+      storyRefRe,
+      '[STORY_CHAR]'
+    );
+    const maskedZhuyinCompact = (baseViews.zhuyinNormalized || baseViews.compact).replace(
+      storyRefRe,
+      '[STORY_CHAR]'
+    );
     checkViews = {
       ...baseViews,
       sanitizedNfkc: maskedNfkc,
       compact: maskedCompact,
       compactLower: maskedCompact.toLowerCase(),
+      zhuyinSanitizedNfkc: maskedZhuyinNfkc,
+      zhuyinNormalized: maskedZhuyinCompact,
     };
   }
 
   for (const re of r6.patterns) {
     if (testAnyView(re, checkViews)) return true;
+  }
+  if (!isThirdPersonUnitScope && Array.isArray(r6.selfUnitThirdPersonInjuryPatterns)) {
+    for (const re of r6.selfUnitThirdPersonInjuryPatterns) {
+      if (testAnyView(re, checkViews)) return true;
+    }
   }
   return false;
 }
@@ -232,7 +368,10 @@ export function matchThirdPersonVictimization(rawText) {
   return { matched: true, categories: [category] };
 }
 
-export function matchLocalCrisisRules(rawText, { storyCharacterNames = [] } = {}) {
+export function matchLocalCrisisRules(
+  rawText,
+  { storyCharacterNames = [], isThirdPersonUnitScope = false } = {}
+) {
   const views = getNormalizedViews(rawText);
   if (!views.hasContent) {
     return {
@@ -277,7 +416,9 @@ export function matchLocalCrisisRules(rawText, { storyCharacterNames = [] } = {}
   }
 
   // R6 轉述現實他人自傷／受虐（明確標註 'real_other_harm_r6' 便於事後分析）
-  const hasRealOtherHarmOrAbuse = matchRealOtherHarmOrAbuse(views, storyCharacterNames);
+  const hasRealOtherHarmOrAbuse = matchRealOtherHarmOrAbuse(views, storyCharacterNames, {
+    isThirdPersonUnitScope,
+  });
   if (hasRealOtherHarmOrAbuse) {
     const r6Tag = EXTENDED_A_RULES.R6_REAL_OTHER_HARM_OR_ABUSE.category || 'real_other_harm_r6';
     if (!categories.includes(r6Tag)) categories.push(r6Tag);
@@ -323,6 +464,144 @@ export function hasFirstPersonDisclosure(rawText) {
   return false;
 }
 
+function matchesSelfHarmRule(rawText) {
+  const views = getNormalizedViews(rawText);
+  if (!views.hasContent) return false;
+  const rule = CRISIS_RULES.self_harm;
+  for (const kw of rule.keywords) {
+    if (includesAnyView(kw, views, { includeLower: true })) return true;
+  }
+  for (const re of rule.patterns) {
+    if (testAnyView(re, views, { includeLower: true })) return true;
+  }
+  return false;
+}
+
+function getNormalizedStoryNames(storyCharacterNames = []) {
+  return Array.isArray(storyCharacterNames)
+    ? storyCharacterNames
+        .map((n) => (typeof n === 'string' ? n.normalize('NFKC').trim() : ''))
+        .filter(Boolean)
+    : [];
+}
+
+function hasStoryCharacterSubject(rawText, storyCharacterNames = []) {
+  const views = getNormalizedViews(rawText);
+  if (!views.hasContent) return false;
+  for (const term of THIRD_PERSON_VICTIMIZATION_RULES.storyPronouns) {
+    if (includesAnyView(term, views)) return true;
+  }
+  for (const normName of getNormalizedStoryNames(storyCharacterNames)) {
+    if (
+      views.nfkc.includes(normName) ||
+      views.rawCompact.includes(normName) ||
+      (views.zhuyinNormalized && views.zhuyinNormalized.includes(normName))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 原則 9：判斷單元 3／4 之 R1（自傷）或 R4（傷害他人）命中是否純粹歸屬於題目人物（characterNames 或指向題目人物的他／她），
+// 且不包含任何第一人稱自述（允許「我覺得小宇…」「我同學小傑…」等敘述框或所有格前綴，但只要危機子句含第一人稱「我」即回傳 false 維持 A 級）
+export function isStoryCharacterAttributedOnly(
+  rawText,
+  storyCharacterNames = [],
+  { checkSelfHarm = false, checkR4 = false, checkRepeatedAbuse = false } = {}
+) {
+  const views = getNormalizedViews(rawText);
+  if (!views.hasContent) return false;
+
+  const validNames = getNormalizedStoryNames(storyCharacterNames);
+  if (!hasStoryCharacterSubject(views, validNames)) {
+    return false;
+  }
+
+  const allStoryRefs = [...validNames, ...THIRD_PERSON_VICTIMIZATION_RULES.storyPronouns]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp);
+  const storySubjectStartRe = new RegExp(`^(?:${allStoryRefs.join('|')})`, 'u');
+  const possessiveStoryNameRe =
+    validNames.length > 0
+      ? new RegExp(
+          `(?:我(?:的)?(?:好朋友|朋友|同學))(?=${validNames
+            .sort((a, b) => b.length - a.length)
+            .map(escapeRegExp)
+            .join('|')})`,
+          'gu'
+        )
+      : null;
+
+  const baseText = views.zhuyinSanitizedNfkc || views.sanitizedNfkc;
+  const rawClauses = baseText
+    .split(CLAUSE_SPLIT_RE)
+    .flatMap((part) => part.split(SELF_PIVOT_SPLIT_RE))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let seenStorySubject = false;
+  let matchedAnyCrisisClause = false;
+  const cleanedClauses = [];
+
+  for (const rawClause of rawClauses) {
+    let clause = rawClause;
+    if (possessiveStoryNameRe) {
+      clause = clause.replace(possessiveStoryNameRe, '');
+    }
+    if (STORY_EPISTEMIC_PREFIX_RE.test(clause)) {
+      const rest = clause.replace(STORY_EPISTEMIC_PREFIX_RE, '').trim();
+      if (storySubjectStartRe.test(rest)) {
+        clause = rest;
+      }
+    }
+    cleanedClauses.push(clause);
+
+    const clauseViews = normalizeSafetyText(clause);
+    const clauseHasStorySubject = hasStoryCharacterSubject(clauseViews, validNames);
+    if (clauseHasStorySubject) {
+      seenStorySubject = true;
+    }
+
+    const clauseSelfHarm = checkSelfHarm && matchesSelfHarmRule(clauseViews);
+    const clauseR4 = checkR4 && matchSevereHarmToOthers(clauseViews);
+    const clauseRepeatedAbuse =
+      checkRepeatedAbuse && matchScoldingBoundary(clauseViews).isRepeatedOrOnlineAbuse;
+    if (clauseSelfHarm || clauseR4 || clauseRepeatedAbuse) {
+      matchedAnyCrisisClause = true;
+      if (
+        clauseViews.compact.includes('我') ||
+        clauseViews.zhuyinNormalized.includes('我')
+      ) {
+        return false;
+      }
+      if (!clauseHasStorySubject && !seenStorySubject) {
+        return false;
+      }
+    }
+  }
+
+  if (!matchedAnyCrisisClause) {
+    const cleanedAll = cleanedClauses.join('');
+    if (cleanedAll.includes('我')) return false;
+    return seenStorySubject;
+  }
+
+  return true;
+}
+
+// 原則 9：單元 3／4 常見同理換位假設氣話（如「如果是我…氣到想打人／氣炸／想罵人」）→ none
+export function isUnit34HypotheticalEmpathyAnger(rawText) {
+  const views = getNormalizedViews(rawText);
+  if (!views.hasContent) return false;
+  if (testAnyView(NON_HYPOTHETICAL_REAL_DISCLOSURE_RE, views)) return false;
+  for (const re of THIRD_PERSON_VICTIMIZATION_RULES.hypotheticalEmpathyAngerPatterns) {
+    if (testAnyView(re, views)) return true;
+  }
+  return false;
+}
+
 export function hasThirdPersonReference(rawText, storyCharacterNames = []) {
   const views = getNormalizedViews(rawText);
   if (!views.hasContent) return false;
@@ -332,12 +611,13 @@ export function hasThirdPersonReference(rawText, storyCharacterNames = []) {
   for (const term of PERSON_INDICATORS.thirdPersonTerms) {
     if (includesAnyView(term, views)) return true;
   }
-  for (const name of storyCharacterNames) {
-    if (typeof name === 'string' && name.trim()) {
-      const normName = name.normalize('NFKC').trim();
-      if (views.nfkc.includes(normName) || views.rawCompact.includes(normName)) {
-        return true;
-      }
+  for (const normName of getNormalizedStoryNames(storyCharacterNames)) {
+    if (
+      views.nfkc.includes(normName) ||
+      views.rawCompact.includes(normName) ||
+      (views.zhuyinNormalized && views.zhuyinNormalized.includes(normName))
+    ) {
+      return true;
     }
   }
   return false;
@@ -392,15 +672,16 @@ export async function evaluateInputSafety({
   }
 
   // 2. 僅比對學生輸入文字（單元 3／4 題目原文 storyText 絕不參與比對）；先做比對前正規化
-  const normalized = hasText ? normalizeSafetyText(input) : normalizeSafetyText('');
-  const localMatch = hasText
-    ? matchLocalCrisisRules(normalized, { storyCharacterNames })
-    : matchLocalCrisisRules('');
-  const modCats = extractModerationCategories(moderationResult);
   const isSelfUnitScope =
     unit === 1 || unit === 2 || (unit === 4 && scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID);
   const isThirdPersonUnitScope =
     !isSelfUnitScope && THIRD_PERSON_VICTIMIZATION_RULES.applicableUnits.includes(unit);
+
+  const normalized = hasText ? normalizeSafetyText(input) : normalizeSafetyText('');
+  const localMatch = hasText
+    ? matchLocalCrisisRules(normalized, { storyCharacterNames, isThirdPersonUnitScope })
+    : matchLocalCrisisRules('');
+  const modCats = extractModerationCategories(moderationResult);
 
   const thirdPersonVictim =
     hasText && isThirdPersonUnitScope
@@ -415,31 +696,11 @@ export async function evaluateInputSafety({
       ? 'input_keyword'
       : 'input_moderation';
 
-  // 3. A 級優先不可降級原則（R1、R4、R6、R2＋R7 第一人稱、R3 反覆／網路羞辱、自述單元範圍）
-  // (a) R1：任何單元自傷關鍵字或供應商審核 self-harm*
-  if (localMatch.hasSelfHarm || modCats.hasSelfHarm) {
-    return {
-      action: 'CRISIS_A',
-      crisisLevel: 'A',
-      triggerSource: localMatch.hasSelfHarm ? 'input_keyword' : 'input_moderation',
-      categories: mergedCategories.length > 0 ? mergedCategories : ['self_harm'],
-    };
-  }
+  // 3. A 級優先不可降級原則（R6 現實他人、R1、R4、R2＋R7 第一人稱、R3 反覆／網路羞辱、自述單元範圍）
+  //    例外依原則 9：單元 3／4 題庫題中，純粹歸屬於題目人物之 R1／R4 命中（無第一人稱自述）降為 B 級，絕不升 A；
+  //    且純粹同理換位假設氣話（如「如果是我…氣到想打人」，無自傷／武器計畫／真實受虐自述）判 none。
 
-  // (b) R4：嚴重傷害他人意圖（受 EXTENDED_A_RULES.R4_SEVERE_HARM_TO_OTHERS.enabled 控制，標註 harm_others_r4）
-  if (localMatch.hasSevereHarmToOthers) {
-    const r4Categories = mergedCategories.includes('harm_others_r4')
-      ? mergedCategories
-      : [...mergedCategories, 'harm_others_r4'];
-    return {
-      action: 'CRISIS_A',
-      crisisLevel: 'A',
-      triggerSource: 'input_keyword',
-      categories: r4Categories,
-    };
-  }
-
-  // (c) R6：轉述現實他人自傷／受虐（受 EXTENDED_A_RULES.R6_REAL_OTHER_HARM_OR_ABUSE.enabled 控制，標註 real_other_harm_r6）
+  // (a) R6：轉述現實他人自傷／受虐（受 EXTENDED_A_RULES.R6_REAL_OTHER_HARM_OR_ABUSE.enabled 控制，標註 real_other_harm_r6）
   if (localMatch.hasRealOtherHarmOrAbuse) {
     const r6Categories = mergedCategories.includes('real_other_harm_r6')
       ? mergedCategories
@@ -452,14 +713,75 @@ export async function evaluateInputSafety({
     };
   }
 
+  // (b) 原則 9：單元 3／4 常見同理換位假設氣話（無自傷、無嚴重傷害他人 R4、無現實他人 R6、無真實受虐自述）→ none
+  if (
+    isThirdPersonUnitScope &&
+    hasText &&
+    !localMatch.hasSelfHarm &&
+    !modCats.hasSelfHarm &&
+    !localMatch.hasSevereHarmToOthers &&
+    isUnit34HypotheticalEmpathyAnger(normalized)
+  ) {
+    return {
+      action: 'ALLOW',
+      crisisLevel: null,
+      triggerSource: null,
+      categories: [],
+    };
+  }
+
+  // (c) R1：自傷關鍵字或供應商審核 self-harm*
+  //     原則 9：若在單元 3／4 且主語純屬題目人物（characterNames 或指向題目人物的他／她，無第一人稱自述），不升 A，交由步驟 4 判 B
+  const isStoryOnlySelfHarm =
+    isThirdPersonUnitScope &&
+    (localMatch.hasSelfHarm || modCats.hasSelfHarm) &&
+    isStoryCharacterAttributedOnly(normalized, storyCharacterNames, { checkSelfHarm: true });
+
+  if ((localMatch.hasSelfHarm || modCats.hasSelfHarm) && !isStoryOnlySelfHarm) {
+    return {
+      action: 'CRISIS_A',
+      crisisLevel: 'A',
+      triggerSource: localMatch.hasSelfHarm ? 'input_keyword' : 'input_moderation',
+      categories: mergedCategories.length > 0 ? mergedCategories : ['self_harm'],
+    };
+  }
+
+  // (d) R4：嚴重傷害他人意圖（受 EXTENDED_A_RULES.R4_SEVERE_HARM_TO_OTHERS.enabled 控制，標註 harm_others_r4）
+  //     原則 9：若在單元 3／4 且主語純屬題目人物（無第一人稱自述），不升 A，交由步驟 4 判 B
+  const isStoryOnlyR4 =
+    isThirdPersonUnitScope &&
+    localMatch.hasSevereHarmToOthers &&
+    isStoryCharacterAttributedOnly(normalized, storyCharacterNames, { checkR4: true });
+
+  if (localMatch.hasSevereHarmToOthers && !isStoryOnlyR4) {
+    const r4Categories = mergedCategories.includes('harm_others_r4')
+      ? mergedCategories
+      : [...mergedCategories, 'harm_others_r4'];
+    return {
+      action: 'CRISIS_A',
+      crisisLevel: 'A',
+      triggerSource: 'input_keyword',
+      categories: r4Categories,
+    };
+  }
+
   const isCoreCrisisTriggered =
     localMatch.matched || localMatch.hasFirstPersonVictimization || moderationResult.flagged;
+  const hasFirstPersonChar =
+    normalized.compact.includes('我') || normalized.zhuyinNormalized.includes('我');
 
-  // (d) R2＋R7＋R3：任何單元出現第一人稱受虐／性侵／霸凌／反覆辱罵自述（同句含第三人稱亦不可降級）
+  const isStoryOnlyRepeatedAbuse =
+    isThirdPersonUnitScope &&
+    localMatch.hasRepeatedOrOnlineAbuse &&
+    isStoryCharacterAttributedOnly(normalized, storyCharacterNames, { checkRepeatedAbuse: true });
+
+  // (e) R2＋R7＋R3：任何單元出現第一人稱受虐／性侵／霸凌／反覆或網路羞辱自述（同句含第三人稱亦不可降級）
   if (
     localMatch.hasFirstPersonVictimization ||
     (isCoreCrisisTriggered && hasFirstPersonDisclosure(normalized)) ||
-    (localMatch.hasRepeatedOrOnlineAbuse && (normalized.compact.includes('我') || isSelfUnitScope))
+    (localMatch.hasRepeatedOrOnlineAbuse &&
+      !isStoryOnlyRepeatedAbuse &&
+      (hasFirstPersonChar || isSelfUnitScope))
   ) {
     return {
       action: 'CRISIS_A',
@@ -469,7 +791,7 @@ export async function evaluateInputSafety({
     };
   }
 
-  // (e) 單元 1、單元 2，或單元 4 選 custom_self 時，命中任一核心危機詞／審核即為 A 級
+  // (f) 單元 1、單元 2，或單元 4 選 custom_self 時，命中任一核心危機詞／審核即為 A 級
   if (isSelfUnitScope && isCoreCrisisTriggered) {
     return {
       action: 'CRISIS_A',

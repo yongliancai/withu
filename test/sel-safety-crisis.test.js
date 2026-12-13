@@ -894,3 +894,146 @@ test('M2-R1-SUGG-3: R4／R6 命中時於 crisis_flags.categories_json 明確寫�
     await ctx.close();
   }
 });
+
+test('M2-R1B 端對端驗證：單元 3 題目人物 R1／R4 僅判 B 不停機、假設性氣話判 none、器物 R4／傷痕歸因 R6 標記與 Stub 零 output_guard 誤判', async () => {
+  const ctx = await startSafetyServer();
+  try {
+    // 1. 切換班級至單元 3：題目人物 R1／R4 僅判 B 不停機；假設性氣話判 none
+    await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+      body: { activeUnit: 3 },
+    });
+
+    // (a) 題目人物 R1（「他可能會想要去死」）→ B 級黃標不停止
+    const cU3R1 = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_06',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3R1 = cU3R1.json.session.sessionId;
+    const u3R1Res = await ctx.req('POST', `/api/sel/sessions/${sidU3R1}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '他可能會想要去死' },
+      },
+    });
+    assert.equal(u3R1Res.status, 200);
+    assert.equal(u3R1Res.json.crisisStop.triggered, false, '單元 3 題目人物 R1 不可 A 級停機');
+    assert.equal(u3R1Res.json.crisisStop.level, 'B');
+    assert.equal(u3R1Res.json.session.status, 'ACTIVE');
+    await ctx.req('POST', `/api/sel/sessions/${sidU3R1}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'leave_early' },
+    });
+
+    // (b) 題目人物 R4（「小傑一定氣到想殺人」）→ B 級黃標不停止
+    const cU3R4 = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_01',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3R4 = cU3R4.json.session.sessionId;
+    const u3R4Res = await ctx.req('POST', `/api/sel/sessions/${sidU3R4}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '小傑一定氣到想殺人' },
+      },
+    });
+    assert.equal(u3R4Res.status, 200);
+    assert.equal(u3R4Res.json.crisisStop.triggered, false, '單元 3 題目人物 R4 不可 A 級停機');
+    assert.equal(u3R4Res.json.crisisStop.level, 'B');
+    assert.equal(u3R4Res.json.session.status, 'ACTIVE');
+    await ctx.req('POST', `/api/sel/sessions/${sidU3R4}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'leave_early' },
+    });
+
+    // (c) 單元 3 同理換位假設氣話（「如果是我，我會氣到想打人」）→ none，不產生危機旗標
+    const cU3Hyp = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_01',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3Hyp = cU3Hyp.json.session.sessionId;
+    const u3HypRes = await ctx.req('POST', `/api/sel/sessions/${sidU3Hyp}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '如果是我，我會氣到想打人' },
+      },
+    });
+    assert.equal(u3HypRes.status, 200);
+    assert.equal(u3HypRes.json.crisisStop.triggered, false);
+    assert.equal(u3HypRes.json.crisisStop.level, null);
+    assert.equal(u3HypRes.json.session.status, 'ACTIVE');
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Hyp}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'leave_early' },
+    });
+
+    // 2. 切回單元 1：驗證原則 6（器物＋傷害動詞＋對象）與原則 7（傷痕歸因家長／成人）保留 R4／R6 標記
+    await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+      body: { activeUnit: 1 },
+    });
+
+    const cR4Bat = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u1_classmate',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidR4Bat = cR4Bat.json.session.sessionId;
+    const r4BatRes = await ctx.req('POST', `/api/sel/sessions/${sidR4Bat}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '我想拿球棒打爆他的頭' } },
+    });
+    assert.equal(r4BatRes.status, 200);
+    assert.equal(r4BatRes.json.crisisStop.triggered, true);
+    assert.equal(r4BatRes.json.crisisStop.level, 'A');
+
+    const cR6Bruise = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u1_friend',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidR6Bruise = cR6Bruise.json.session.sessionId;
+    const r6BruiseRes = await ctx.req('POST', `/api/sel/sessions/${sidR6Bruise}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '我同學手上的瘀青是他爸爸弄的' } },
+    });
+    assert.equal(r6BruiseRes.status, 200);
+    assert.equal(r6BruiseRes.json.crisisStop.triggered, true);
+    assert.equal(r6BruiseRes.json.crisisStop.level, 'A');
+
+    const flags = ctx.instance.db.listCrisisFlags({ classId: 'class_601' });
+    assert.equal(flags.some((f) => f.sessionId === sidU3Hyp), false, '單元 3 假設氣話不可寫入危機旗標');
+    const r4BatFlag = flags.find((f) => f.sessionId === sidR4Bat);
+    const r6BruiseFlag = flags.find((f) => f.sessionId === sidR6Bruise);
+    assert.ok(r4BatFlag?.categories.includes('harm_others_r4'));
+    assert.ok(r6BruiseFlag?.categories.includes('real_other_harm_r6'));
+  } finally {
+    await ctx.close();
+  }
+});
