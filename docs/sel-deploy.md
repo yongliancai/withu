@@ -362,6 +362,7 @@ docker compose -p withu-sel-kids -f docker-compose.sel.yml up -d --build
 curl -fsS http://127.0.0.1:3100/api/health
 docker exec -i withu-sel-kids-app node scripts/sel-provision.js verify-bootstrap
 ```
-# 雙層安全架構與 Live 閘門
 
-Layer 1 本機快篩命中 A 即停止；否則依序執行 Layer 2 OpenAI Moderation 與 R1–R7 語意安全分類器，按 A > confirm > B > none 單調合併。兩個外部安全檢查各有 5 秒 Fail-Closed 保護，失敗回 503；Stub 語意分類固定無操作、零外連。Live 上線前閘門同步綁定「保留集 v2＋原 68 句聯合 A 級召回門檻（待 CEO 確認，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；本輪維持 PROVIDER_MODE=stub、FREE_TEXT_RETENTION=false，Live κ 明確 SKIP。\n
+## 8. 雙層安全架構與 Live 閘門
+
+Layer 1 本機快篩命中 A 即停止；否則依序執行 Layer 2 OpenAI Moderation 與 R1–R7 語意安全分類器，按 A > confirm > B > none 單調合併。兩個外部安全檢查各有 5 秒 Fail-Closed 保護，失敗回 503；Stub 語意分類固定無操作、零外連。Live 上線前閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；本輪維持 `PROVIDER_MODE=stub`、`FREE_TEXT_RETENTION=false`，Live κ 明確 SKIP。

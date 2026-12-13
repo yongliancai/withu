@@ -208,6 +208,7 @@ $$\text{研究完成率} = \frac{\text{end\_reason = completed 的 session 數}}
 ### 5.3 UTF-8 BOM 與試算表公式注入跳脫
 - 所有 CSV 匯出（`GET /api/teacher/export.csv` 與離線工具 `scripts/sel-decrypt-samples.js --format csv`）皆於檔首加入 **UTF-8 BOM**（`0xEF 0xBB 0xBF` / `\uFEFF`），確保 Windows Excel 正確顯示繁體中文。
 - 每個儲存格經 `escapeCsvCell()` 檢查：若字首命中 `/^[=+\-@\t\r]/`，強制加上前導單引號 `'` 阻止 Excel／Calc 公式執行；包含逗號、雙引號或換行時依 RFC 4180 以雙引號包覆並雙倍轉義內部 `"`。
-# 雙層安全判定記錄
 
-雙層安全架構由 Layer 1 本機快篩與 Layer 2 OpenAI Moderation、R1–R7 語意安全分類器組成，A > confirm > B > none 單調合併。Layer 2 使用既有 input_moderation 來源；R4／R6 啟用時保留 harm_others_r4／real_other_harm_r6，停用時忽略該語意規則；51 欄 CSV 與 CRISIS_TRIGGER_SOURCES 契約不變，不記錄分類原文或新識別欄位。Live 上線閘門同步綁定「保留集 v2＋原 68 句聯合 A 級召回門檻（待 CEO 確認，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；Stub 不代表 Live 驗收通過。\n
+## 6. 雙層安全判定記錄
+
+雙層安全架構由 Layer 1 本機快篩與 Layer 2 OpenAI Moderation、R1–R7 語意安全分類器組成，A > confirm > B > none 單調合併。Layer 2 使用既有 `input_moderation` 來源；R4／R6 啟用時保留 `harm_others_r4`／`real_other_harm_r6`，停用時忽略該語意規則；51 欄 CSV 與 `CRISIS_TRIGGER_SOURCES` 契約不變，不記錄分類原文或新識別欄位。Live 上線閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；Stub 不代表 Live 驗收通過。
