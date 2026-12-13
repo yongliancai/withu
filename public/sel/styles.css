@@ -591,6 +591,15 @@ textarea {
   background-color: var(--bg-accent-soft);
 }
 
+.choice-card-header {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .choice-card-title {
   font-weight: 800;
   font-size: 1.06rem;
@@ -599,6 +608,200 @@ textarea {
 .choice-card-desc {
   font-size: 0.95rem;
   color: var(--text-secondary);
+}
+
+/* 單元 4 分類篩選標籤列 */
+.category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.category-tab {
+  min-height: 42px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+  background-color: #ffffff;
+  color: var(--text-primary);
+  font-weight: 700;
+  font-size: 0.96rem;
+  cursor: pointer;
+}
+
+.category-tab:hover {
+  border-color: var(--primary);
+  background-color: #f3f8ff;
+}
+
+.category-tab[aria-selected="true"] {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+/* 單元 3 故事卡／單元 4 情境卡 */
+.story-context-card {
+  background-color: #f7fafd;
+  border: 2px solid #93c5fd;
+  border-left: 6px solid var(--primary);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  margin-bottom: 18px;
+}
+
+.story-context-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.story-context-title {
+  font-size: 1.12rem;
+  color: var(--text-primary);
+}
+
+.story-context-text {
+  margin: 0;
+  font-size: 1.08rem;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+
+/* 單元 3／4 柔和確認題卡片（不驚嚇六年級學生） */
+.crisis-confirm-card {
+  background-color: #f5f9ff;
+  border: 2px solid #60a5fa;
+  border-radius: var(--radius-md);
+  padding: 20px;
+}
+
+.crisis-confirm-question {
+  margin: 10px 0 16px;
+  font-size: 1.28rem;
+  line-height: 1.45;
+  color: #102a5c;
+}
+
+.crisis-confirm-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.crisis-confirm-option {
+  border-color: #60a5fa;
+}
+
+.crisis-confirm-option:hover:not(:disabled) {
+  border-color: var(--primary);
+  background-color: #e8f1ff;
+}
+
+/* 單元 3 120 詞情緒詞庫選詞區（最多 5 詞卡） */
+.selected-word-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-subtle);
+  border: 1.5px solid var(--border-color);
+}
+
+.selected-word-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 14px;
+  border-radius: 999px;
+  background-color: var(--primary);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.96rem;
+}
+
+.selected-word-remove {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.selected-word-remove:hover {
+  background-color: rgba(255, 255, 255, 0.38);
+}
+
+.word-bank-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.word-search-wrap {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip-btn--locked,
+.chip-btn:disabled {
+  opacity: 0.45;
+  background-color: #f1f5f9;
+  border-color: #cbd5e1;
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* 單元 4 回饋重點卡與雙分支改寫區 */
+.feedback-checklist-card {
+  background-color: #f8fbff;
+  border: 2px solid #93c5fd;
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+}
+
+.feedback-checklist {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.feedback-checklist li {
+  margin-bottom: 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.u4-branch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.u4-rewrite-panel {
+  margin-top: 14px;
+  padding: 18px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--primary);
+  background-color: #f8fbff;
 }
 
 /* 練習進度與 AI 對話引導區 */
@@ -1102,6 +1305,55 @@ textarea {
   color: var(--text-primary);
 }
 
+.crisis-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+/* 研究管理員 10% 加密樣本控管區 */
+.sample-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.sample-admin-panel {
+  background-color: var(--bg-subtle);
+  border: 2px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 18px;
+}
+
+.sample-admin-panel--danger {
+  background-color: #fff8f8;
+  border-color: #fca5a5;
+}
+
+.sample-date-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* 隱私說明頁：研究模式 10% 加密抽樣專區 */
+.privacy-research-card {
+  border-color: #2b6cb0;
+  background-color: #f7fbff;
+}
+
+.privacy-research-list {
+  margin: 10px 0 0;
+  padding-left: 22px;
+}
+
+.privacy-research-list li {
+  margin-bottom: 10px;
+  color: var(--text-primary);
+}
+
 /* 頁尾與載入狀態 */
 .page-footer {
   margin-top: 28px;
@@ -1125,7 +1377,8 @@ textarea {
 
 /* 響應式斷點 */
 @media (max-width: 860px) {
-  .teacher-grid {
+  .teacher-grid,
+  .sample-admin-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1157,7 +1410,9 @@ textarea {
     font-size: 0.78rem;
   }
 
-  .direction-grid {
+  .direction-grid,
+  .u4-branch-grid,
+  .sample-date-row {
     grid-template-columns: 1fr;
   }
 

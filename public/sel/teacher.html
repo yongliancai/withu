@@ -164,19 +164,19 @@
           <div class="unit-radio-grid" role="radiogroup" aria-label="本週啟用單元">
             <label class="unit-option">
               <span><input type="radio" name="activeUnit" value="1"> <strong>單元 1：認識情緒</strong></span>
-              <span class="badge badge--green">M1 可用</span>
+              <span class="badge badge--green">已開放</span>
             </label>
             <label class="unit-option">
               <span><input type="radio" name="activeUnit" value="2"> <strong>單元 2：調適壓力</strong></span>
-              <span class="badge badge--green">M1 可用</span>
+              <span class="badge badge--green">已開放</span>
             </label>
-            <label class="unit-option unit-option--disabled">
-              <span><input type="radio" name="activeUnit" value="3" disabled> <strong>單元 3：同理他人</strong></span>
-              <span class="badge badge--gray">M2 預定</span>
+            <label class="unit-option">
+              <span><input type="radio" name="activeUnit" value="3"> <strong>單元 3：同理他人</strong></span>
+              <span class="badge badge--green">已開放</span>
             </label>
-            <label class="unit-option unit-option--disabled">
-              <span><input type="radio" name="activeUnit" value="4" disabled> <strong>單元 4：建立人際關係</strong></span>
-              <span class="badge badge--gray">M2 預定</span>
+            <label class="unit-option">
+              <span><input type="radio" name="activeUnit" value="4"> <strong>單元 4：建立人際關係</strong></span>
+              <span class="badge badge--green">已開放</span>
             </label>
           </div>
 
@@ -186,7 +186,14 @@
           </div>
 
           <div class="field">
-            <span class="field-label">啟用情境清單（依目前所選單元顯示）</span>
+            <div class="banner-row" style="margin-bottom: 6px;">
+              <span class="field-label">啟用情境／題目清單（依目前所選單元顯示）</span>
+              <div class="btn-group" style="gap: 8px;">
+                <button id="btn-scenarios-select-all" type="button" class="btn btn--ghost btn--sm">全選</button>
+                <button id="btn-scenarios-select-default" type="button" class="btn btn--ghost btn--sm">還原預設勾選</button>
+              </div>
+            </div>
+            <p id="unit-scenario-note" class="field-hint hidden" style="margin-bottom: 8px;"></p>
             <div id="scenario-checkbox-grid" class="checkbox-grid"></div>
           </div>
 
@@ -241,11 +248,11 @@
           <div id="rate-limit-reset-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
         </section>
 
-        <!-- 50 欄研究 CSV 匯出 -->
+        <!-- 51 欄研究紀錄 CSV 匯出 -->
         <section class="card" aria-labelledby="export-heading">
-          <h2 id="export-heading" class="section-heading">匯出 50 欄研究紀錄 CSV</h2>
+          <h2 id="export-heading" class="section-heading">匯出 51 欄研究紀錄 CSV</h2>
           <p class="field-hint" style="margin-bottom: 12px;">
-            僅匯出目前所選授權班級的去識別化 50 欄研究指標（零學生原文，含 UTF-8 BOM 與公式跳脫防護）。
+            僅匯出目前所選授權班級的去識別化 <strong>51 欄研究紀錄 CSV（含第 51 欄危機觸發來源）</strong>，零學生原文，保留 UTF-8 BOM 與公式跳脫防護。
           </p>
 
           <div class="field">
@@ -269,11 +276,11 @@
             <input id="input-export-to" type="date" class="input">
           </div>
 
-          <button id="btn-export-csv" type="button" class="btn btn--primary">下載 50 欄 CSV</button>
+          <button id="btn-export-csv" type="button" class="btn btn--primary">下載 51 欄研究紀錄 CSV（含第 51 欄危機觸發來源）</button>
           <div id="export-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
         </section>
 
-        <!-- 危機標記列表（A 級＋B 級黃標預留區，全受控處置代碼，零自由文字備註） -->
+        <!-- 危機標記列表（A 級紅標＋B 級／關懷提醒黃標區，全受控處置代碼，零自由文字備註） -->
         <section class="card teacher-grid--full" aria-labelledby="crisis-panel-heading">
           <div class="banner-row" style="margin-bottom: 12px;">
             <div>
@@ -290,11 +297,123 @@
             </div>
           </div>
 
-          <h3 class="section-heading" style="font-size: 1.08rem; color: var(--danger-solid);">A 級緊急危機標記</h3>
+          <div class="crisis-section-heading">
+            <h3 class="section-heading" style="font-size: 1.08rem; color: var(--danger-solid); margin: 0;">A 級緊急危機標記</h3>
+            <span id="crisis-a-count-badge" class="badge badge--red">0 筆</span>
+          </div>
           <div id="crisis-a-list" style="margin-bottom: 18px;"></div>
 
-          <h3 class="section-heading" style="font-size: 1.08rem; color: var(--warn-text);">B 級提醒標記區（談到題目中的困難／未作答確認題）</h3>
+          <div class="crisis-section-heading">
+            <h3 class="section-heading" style="font-size: 1.08rem; color: var(--warn-text); margin: 0;">B 級／關懷提醒黃標區（含 B 與 B_declined 及觸發來源）</h3>
+            <span id="crisis-b-count-badge" class="badge badge--yellow">0 筆</span>
+          </div>
           <div id="crisis-b-list"></div>
+        </section>
+
+        <!-- 10% 加密編碼樣本控管區（僅 research_admin 可見，一般 class_teacher 完全隱藏） -->
+        <section id="admin-raw-samples-card" class="card teacher-grid--full hidden" aria-labelledby="raw-samples-heading">
+          <div class="banner-row" style="margin-bottom: 10px;">
+            <h2 id="raw-samples-heading" class="section-heading" style="margin: 0;">研究管理員：10% 加密編碼樣本匯出與銷毀</h2>
+            <span class="badge badge--yellow">僅 research_admin 可見</span>
+          </div>
+
+          <div class="banner banner--info" role="note">
+            <p class="banner-title">離線解密與四重啟動門檻提醒</p>
+            <p style="margin: 0;">
+              系統預設不留存自由文字。只有在取得家長書面同意並經倫理核准開啟研究模式後，才會對同意學生進行 10% 遮蔽後信封加密抽樣。
+              <strong>下載之 <code>.enc.jsonl</code> 僅供離線私鑰解密，伺服器不存私鑰</strong>，且到期（預設 30 天，依倫理核准為準）將自動銷毀。
+            </p>
+          </div>
+
+          <div class="sample-admin-grid">
+            <!-- 下載加密編碼樣本 -->
+            <div class="sample-admin-panel">
+              <h3 class="section-heading" style="font-size: 1.08rem;">1. 下載加密編碼樣本（.enc.jsonl）</h3>
+              <p class="field-hint" style="margin-bottom: 12px;">
+                依目前所選班級匯出尚未逾期的加密樣本封包（零明文、<code>Cache-Control: no-store</code>）。
+              </p>
+
+              <div class="field">
+                <label class="field-label" for="select-sample-unit">篩選單元（選填）</label>
+                <select id="select-sample-unit" class="select">
+                  <option value="">全部單元</option>
+                  <option value="1">單元 1：認識情緒</option>
+                  <option value="2">單元 2：調適壓力</option>
+                  <option value="3">單元 3：同理他人</option>
+                  <option value="4">單元 4：建立人際關係</option>
+                </select>
+              </div>
+
+              <div class="sample-date-row">
+                <div class="field">
+                  <label class="field-label" for="input-sample-from">起始日期（選填）</label>
+                  <input id="input-sample-from" type="date" class="input">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="input-sample-to">結束日期（選填）</label>
+                  <input id="input-sample-to" type="date" class="input">
+                </div>
+              </div>
+
+              <button id="btn-export-samples" type="button" class="btn btn--primary">下載加密編碼樣本（.enc.jsonl）</button>
+              <div id="sample-export-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+            </div>
+
+            <!-- 銷毀加密樣本／撤回同意 -->
+            <div class="sample-admin-panel sample-admin-panel--danger">
+              <h3 class="section-heading" style="font-size: 1.08rem; color: var(--danger-solid);">2. 銷毀加密樣本／撤回同意</h3>
+              <p class="field-hint" style="margin-bottom: 12px;">
+                雙人工編碼完成、研究結案或家長撤回同意時，可由此立即覆寫並銷毀伺服器端加密樣本（寫入操作稽核）。
+              </p>
+
+              <form id="sample-purge-form" novalidate>
+                <div class="field">
+                  <label class="field-label" for="select-purge-reason">受控銷毀原因代碼（必填）</label>
+                  <select id="select-purge-reason" class="select" required>
+                    <option value="">— 請選擇原因代碼 —</option>
+                    <option value="coding_completed">coding_completed（雙人工編碼完成，提前銷毀）</option>
+                    <option value="parent_consent_withdrawn">parent_consent_withdrawn（家長撤回同意，立即刪除並關閉抽樣）</option>
+                    <option value="study_closed">study_closed（研究結案，全面銷毀）</option>
+                  </select>
+                </div>
+
+                <div id="purge-study-code-field" class="field hidden">
+                  <label class="field-label" for="input-purge-study-code">學生研究代號（studyCode，撤回同意必填）</label>
+                  <input
+                    id="input-purge-study-code"
+                    type="text"
+                    class="input"
+                    list="class-student-datalist"
+                    placeholder="例如：S601-01"
+                    autocomplete="off"
+                  >
+                  <p class="field-hint">送出後將立即刪除該生既有樣本，並將其抽樣同意標記重設為不同意（0）。</p>
+                </div>
+
+                <div id="purge-before-field" class="field">
+                  <label class="field-label" for="input-purge-before">僅銷毀此時間點之前建立之樣本（選填）</label>
+                  <input id="input-purge-before" type="datetime-local" class="input">
+                  <p class="field-hint">留空代表銷毀目前所選班級符合條件之全部加密樣本。</p>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="input-purge-confirm">手動確認碼（請輸入 PURGE_CONFIRMED）</label>
+                  <input
+                    id="input-purge-confirm"
+                    type="text"
+                    class="input input--code"
+                    placeholder="PURGE_CONFIRMED"
+                    autocomplete="off"
+                    spellcheck="false"
+                    required
+                  >
+                </div>
+
+                <button id="btn-purge-samples" type="submit" class="btn btn--danger">執行銷毀加密樣本</button>
+              </form>
+              <div id="sample-purge-result" class="banner hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+            </div>
+          </div>
         </section>
 
         <!-- 系統狀態（僅 research_admin 可見） -->

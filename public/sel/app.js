@@ -1,10 +1,11 @@
-// WithU 兒童 SEL v3 — 學生端核心邏輯（零 bundler 原生 ESM、嚴格對齊 M0 鎖定契約）
+// WithU 兒童 SEL v3 — 學生端核心邏輯（零 bundler 原生 ESM、嚴格對齊 M0/M2 鎖定契約）
 
 const LOGIN_CODE_CHARSET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const LOGIN_CODE_SET = new Set(LOGIN_CODE_CHARSET);
 const LOGIN_CODE_LENGTH = 9;
 const CUSTOM_SELF_ID = 'custom_self';
 const PRIOR_FIRST_TIME_NONE = 'first_time_none';
+const UNIT3_MAX_EMOTION_CARDS = 5;
 const RESEARCH_CHAR_RE = /[\p{L}\p{N}]/u;
 
 const FIXED_TEXTS = Object.freeze({
@@ -12,6 +13,27 @@ const FIXED_TEXTS = Object.freeze({
   NO_REAL_NAME: '請不要寫同學或老師的真實姓名',
   CRISIS_STOP: '請告訴老師',
   CRISIS_REMINDER: '記得找老師聊聊喔',
+  CRISIS_CONFIRM_QUESTION: '你剛剛說的是題目裡的同學，還是你自己也遇過？',
+  CRISIS_CONFIRM_OPTIONS: Object.freeze([
+    { id: 'self_experienced', label: '我自己也遇過' },
+    { id: 'story_character', label: '題目裡的同學' },
+    { id: 'declined', label: '不想說' },
+  ]),
+});
+
+const CRISIS_CONFIRM_OPTION_HINTS = Object.freeze({
+  self_experienced: '這件事我自己也遇過，或正在發生在我身上',
+  story_character: '我是在談題目故事裡那位同學遇到的情況',
+  declined: '我現在先不想說，想直接繼續練習',
+});
+
+const UNIT4_CATEGORY_ORDER = Object.freeze(['invite', 'refuse', 'apologize', 'reconcile']);
+
+const UNIT4_CATEGORY_LABELS = Object.freeze({
+  invite: '邀請',
+  refuse: '拒絕',
+  apologize: '道歉',
+  reconcile: '和好',
 });
 
 const UNIT_META = Object.freeze({
@@ -36,8 +58,24 @@ const UNIT_META = Object.freeze({
       'U2_READY_TO_FINISH',
     ],
   },
-  3: { name: '單元 3：同理他人', desc: '本單元將於 M2 開放。', steps: [] },
-  4: { name: '單元 4：建立人際關係', desc: '本單元將於 M2 開放。', steps: [] },
+  3: {
+    name: '單元 3：同理他人',
+    desc: '讀一則校園故事，猜猜同學可能的感受與原因，並練習從對方的角度多想一步。',
+    steps: [
+      'U3_GUESS_FEELING_REASON',
+      'U3_FOLLOWUP_PROMPTS',
+      'U3_READY_TO_FINISH',
+    ],
+  },
+  4: {
+    name: '單元 4：建立人際關係',
+    desc: '挑選邀請、拒絕、道歉、和好等情境（或寫自己的事），練習說出清楚又尊重的話。',
+    steps: [
+      'U4_FIRST_DRAFT',
+      'U4_AI_FEEDBACK_AND_REWRITE',
+      'U4_READY_TO_FINISH',
+    ],
+  },
 });
 
 const INTENSITY_LABELS = Object.freeze([
@@ -110,6 +148,8 @@ const state = {
   session: null,
   selectedCharacterId: null,
   selectedScenarioId: null,
+  selectedU4Category: 'all',
+  lobbyOptions: [],
   lobbyReminderDismissed: false,
   sessionReminderDismissed: false,
   submitting: false,
@@ -158,6 +198,8 @@ const els = {
   neutralGuideCard: document.getElementById('neutral-guide-card'),
   scenarioSection: document.getElementById('scenario-section'),
   scenarioHeading: document.getElementById('scenario-heading'),
+  scenarioUnitHint: document.getElementById('scenario-unit-hint'),
+  u4CategoryTabs: document.getElementById('u4-category-tabs'),
   scenarioList: document.getElementById('scenario-list'),
   unitUnsupportedBox: document.getElementById('unit-unsupported-box'),
   btnStartSession: document.getElementById('btn-start-session'),
@@ -173,6 +215,7 @@ const els = {
   sessionProgressFill: document.getElementById('session-progress-fill'),
   sessionReloadNotice: document.getElementById('session-reload-notice'),
   sessionAlert: document.getElementById('session-alert'),
+  sessionStoryCard: document.getElementById('session-story-card'),
   aiBubble: document.getElementById('ai-bubble'),
   aiBubbleAvatar: document.getElementById('ai-bubble-avatar'),
   aiBubbleName: document.getElementById('ai-bubble-name'),
@@ -649,6 +692,85 @@ function applySessionState(session, options = {}) {
   renderSessionView();
 }
 
+function inferUnit4Category(item) {
+  const raw = typeof item?.category === 'string' ? item.category.trim().toLowerCase() : '';
+  if (UNIT4_CATEGORY_LABELS[raw]) return raw;
+  const code = String(item?.id || item?.itemCode || '').toUpperCase();
+  if (code.startsWith('U4_INV')) return 'invite';
+  if (code.startsWith('U4_REF')) return 'refuse';
+  if (code.startsWith('U4_APO')) return 'apologize';
+  if (code.startsWith('U4_REC')) return 'reconcile';
+  return '';
+}
+
+function getRawUnitItems() {
+  const cfg = state.me?.unitConfig || {};
+  if (Array.isArray(cfg.scenarios) && cfg.scenarios.length > 0) return cfg.scenarios;
+  if (Array.isArray(cfg.items) && cfg.items.length > 0) return cfg.items;
+  return [];
+}
+
+function normalizeLobbyOption(raw, unit) {
+  const id = raw.id || raw.itemCode || '';
+  const label = raw.label || raw.title || id;
+  const storyText = raw.storyText || '';
+  const scenarioText = raw.scenarioText || '';
+  const promptHint = raw.promptHint || '';
+  const characterNames = Array.isArray(raw.characterNames) ? raw.characterNames.filter(Boolean) : [];
+  const rubricPoints = Array.isArray(raw.rubricPoints) ? raw.rubricPoints.filter(Boolean) : [];
+  const category = unit === 4 ? inferUnit4Category(raw) : '';
+  return {
+    id,
+    label,
+    desc: promptHint || storyText || scenarioText || '',
+    storyText,
+    scenarioText,
+    characterNames,
+    rubricPoints,
+    category,
+  };
+}
+
+function findActiveItemMeta(session) {
+  if (!session) return null;
+  const unit = Number(session.unit);
+  const itemId = session.scenarioOrItemId;
+  const rawItems = getRawUnitItems();
+  const matchedRaw = rawItems.find((it) => (it.id || it.itemCode) === itemId) || null;
+  const normalized = matchedRaw ? normalizeLobbyOption(matchedRaw, unit) : null;
+  const cp = session.currentPrompt || {};
+
+  if (itemId === CUSTOM_SELF_ID) {
+    return {
+      id: CUSTOM_SELF_ID,
+      label: cp.itemTitle || '我自己的事',
+      storyText: '',
+      scenarioText: cp.scenarioText || '請寫下最近發生在你自己身上的人際溝通情境，並練習怎麼回應對方。',
+      characterNames: [],
+      category: '',
+      rubricPoints: Array.isArray(cp.rubricPoints) ? cp.rubricPoints : [],
+      isCustomSelf: true,
+    };
+  }
+
+  return {
+    id: itemId,
+    label: cp.itemTitle || normalized?.label || itemId,
+    storyText: cp.storyText || normalized?.storyText || '',
+    scenarioText: cp.scenarioText || normalized?.scenarioText || '',
+    characterNames:
+      Array.isArray(cp.characterNames) && cp.characterNames.length > 0
+        ? cp.characterNames
+        : normalized?.characterNames || [],
+    category: inferUnit4Category({ category: cp.category || normalized?.category, id: itemId }),
+    rubricPoints:
+      Array.isArray(cp.rubricPoints) && cp.rubricPoints.length > 0
+        ? cp.rubricPoints
+        : normalized?.rubricPoints || [],
+    isCustomSelf: false,
+  };
+}
+
 function renderLobby() {
   if (!state.me) {
     showView('login');
@@ -686,7 +808,8 @@ function renderLobby() {
       state.selectedCharacterId = available[0]?.id || 'gentle_listener';
     }
     renderCharacterGrid(available);
-    els.scenarioHeading.textContent = '2. 選擇今天想練習的主題';
+    els.scenarioHeading.textContent =
+      unit === 3 ? '2. 選一則今天想練習的校園故事' : '2. 選擇今天想練習的主題';
   } else {
     state.selectedCharacterId = 'neutral';
     const neutralSpec = findCharacterSpec('neutral');
@@ -702,38 +825,121 @@ function renderLobby() {
     info.appendChild(title);
     info.appendChild(desc);
     els.neutralGuideCard.appendChild(info);
-    els.scenarioHeading.textContent = '選擇今天想練習的主題';
+    els.scenarioHeading.textContent =
+      unit === 3 ? '選一則今天想練習的校園故事' : '選擇今天想練習的主題';
   }
 
-  const supportedUnit = unit === 1 || unit === 2;
+  const supportedUnit = unit === 1 || unit === 2 || unit === 3 || unit === 4;
   els.unitUnsupportedBox.classList.toggle('hidden', supportedUnit);
   els.scenarioSection.classList.toggle('hidden', !supportedUnit);
   els.btnStartSession.disabled = !supportedUnit;
 
   if (!supportedUnit) return;
 
-  const scenarios = Array.isArray(state.me.unitConfig?.scenarios)
-    ? state.me.unitConfig.scenarios
-    : [];
-  const options = scenarios.map((sc) => ({
-    id: sc.id,
-    label: sc.label,
-    desc: sc.promptHint || '',
-  }));
+  const rawItems = getRawUnitItems();
+  const options = rawItems
+    .map((sc) => normalizeLobbyOption(sc, unit))
+    .filter((o) => Boolean(o.id) && (unit !== 3 || o.id !== CUSTOM_SELF_ID));
 
-  if (state.me.unitConfig?.allowCustomSelf !== false && unit !== 3) {
+  // 單元 3 嚴禁提供「我自己的事（custom_self）」；單元 1、2、4 依 allowCustomSelf 提供
+  if (unit !== 3 && state.me.unitConfig?.allowCustomSelf !== false) {
     options.push({
       id: CUSTOM_SELF_ID,
       label: '我自己的事',
-      desc: '寫一件最近發生在自己身上的事來練習。',
+      desc:
+        unit === 4
+          ? '寫一件自己最近遇到的人際相處情況來練習怎麼回應。'
+          : '寫一件最近發生在自己身上的事來練習。',
+      storyText: '',
+      scenarioText: '',
+      characterNames: [],
+      rubricPoints: [],
+      category: CUSTOM_SELF_ID,
     });
   }
 
-  if (!options.some((o) => o.id === state.selectedScenarioId)) {
-    state.selectedScenarioId = options[0]?.id || null;
+  state.lobbyOptions = options;
+
+  if (unit === 3) {
+    els.scenarioUnitHint.textContent =
+      '本單元會從校園故事題庫中選題練習，不提供「我自己的事」。點選一則故事就可以開始。';
+    els.scenarioUnitHint.classList.remove('hidden');
+    els.u4CategoryTabs.classList.add('hidden');
+    els.u4CategoryTabs.textContent = '';
+  } else if (unit === 4) {
+    els.scenarioUnitHint.textContent =
+      '可以先用下方分類（邀請／拒絕／道歉／和好）篩選題目，或選擇「我自己的事」。';
+    els.scenarioUnitHint.classList.remove('hidden');
+    els.u4CategoryTabs.classList.remove('hidden');
+  } else {
+    els.scenarioUnitHint.classList.add('hidden');
+    els.scenarioUnitHint.textContent = '';
+    els.u4CategoryTabs.classList.add('hidden');
+    els.u4CategoryTabs.textContent = '';
   }
 
-  renderScenarioCards(options);
+  if (unit === 4) {
+    renderU4CategoryTabs(options);
+    renderFilteredU4ScenarioCards(options);
+  } else {
+    if (!options.some((o) => o.id === state.selectedScenarioId)) {
+      state.selectedScenarioId = options[0]?.id || null;
+    }
+    renderScenarioCards(options, unit);
+  }
+}
+
+function getVisibleU4Options(allOptions, category) {
+  if (category === 'all') return allOptions;
+  if (category === CUSTOM_SELF_ID) {
+    return allOptions.filter((o) => o.id === CUSTOM_SELF_ID);
+  }
+  return allOptions.filter((o) => o.category === category);
+}
+
+function renderU4CategoryTabs(allOptions) {
+  els.u4CategoryTabs.textContent = '';
+  const hasCustom = allOptions.some((o) => o.id === CUSTOM_SELF_ID);
+  const tabDefs = [
+    { id: 'all', label: '全部', count: allOptions.length },
+    ...UNIT4_CATEGORY_ORDER.map((cat) => ({
+      id: cat,
+      label: UNIT4_CATEGORY_LABELS[cat],
+      count: allOptions.filter((o) => o.category === cat).length,
+    })),
+  ];
+  if (hasCustom) {
+    tabDefs.push({ id: CUSTOM_SELF_ID, label: '我自己的事', count: 1 });
+  }
+
+  if (!tabDefs.some((t) => t.id === state.selectedU4Category)) {
+    state.selectedU4Category = 'all';
+  }
+
+  for (const tab of tabDefs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'category-tab';
+    btn.setAttribute('role', 'tab');
+    const active = tab.id === state.selectedU4Category;
+    btn.setAttribute('aria-selected', String(active));
+    btn.dataset.category = tab.id;
+    btn.textContent = `${tab.label}（${tab.count}）`;
+    btn.addEventListener('click', () => {
+      state.selectedU4Category = tab.id;
+      renderU4CategoryTabs(allOptions);
+      renderFilteredU4ScenarioCards(allOptions);
+    });
+    els.u4CategoryTabs.appendChild(btn);
+  }
+}
+
+function renderFilteredU4ScenarioCards(allOptions) {
+  const visible = getVisibleU4Options(allOptions, state.selectedU4Category);
+  if (!visible.some((o) => o.id === state.selectedScenarioId)) {
+    state.selectedScenarioId = visible[0]?.id || null;
+  }
+  renderScenarioCards(visible, 4, () => renderFilteredU4ScenarioCards(allOptions));
 }
 
 function renderCharacterGrid(characters) {
@@ -768,12 +974,15 @@ function renderCharacterGrid(characters) {
   }
 }
 
-function renderScenarioCards(options) {
+function renderScenarioCards(options, unit = 1, onSelectRerender = null) {
   els.scenarioList.textContent = '';
   if (options.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'field-hint';
-    empty.textContent = '老師目前尚未啟用任何練習主題，請舉手請老師於教師控制台勾選啟用情境。';
+    empty.textContent =
+      unit === 4 && state.selectedU4Category !== 'all'
+        ? '這個分類目前沒有啟用的題目，請切換其他分類或選擇「全部」。'
+        : '老師目前尚未啟用任何練習主題，請舉手請老師於教師控制台勾選啟用情境。';
     els.scenarioList.appendChild(empty);
     els.btnStartSession.disabled = true;
     return;
@@ -784,14 +993,33 @@ function renderScenarioCards(options) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'choice-card';
+    btn.dataset.scenarioId = opt.id;
     const selected = opt.id === state.selectedScenarioId;
     btn.setAttribute('aria-pressed', String(selected));
     if (selected) btn.classList.add('choice-card--selected');
 
+    const headerRow = document.createElement('div');
+    headerRow.className = 'choice-card-header';
+
     const title = document.createElement('span');
     title.className = 'choice-card-title';
     title.textContent = opt.label;
-    btn.appendChild(title);
+    headerRow.appendChild(title);
+
+    if (unit === 4 && opt.category) {
+      const catBadge = document.createElement('span');
+      catBadge.className = opt.id === CUSTOM_SELF_ID ? 'badge badge--yellow' : 'badge badge--blue';
+      catBadge.textContent =
+        opt.id === CUSTOM_SELF_ID ? '自訂' : UNIT4_CATEGORY_LABELS[opt.category] || opt.category;
+      headerRow.appendChild(catBadge);
+    } else if (unit === 3 && Array.isArray(opt.characterNames) && opt.characterNames.length > 0) {
+      const charBadge = document.createElement('span');
+      charBadge.className = 'badge badge--gray';
+      charBadge.textContent = `主角：${opt.characterNames.join('、')}`;
+      headerRow.appendChild(charBadge);
+    }
+
+    btn.appendChild(headerRow);
 
     if (opt.desc) {
       const desc = document.createElement('span');
@@ -802,7 +1030,11 @@ function renderScenarioCards(options) {
 
     btn.addEventListener('click', () => {
       state.selectedScenarioId = opt.id;
-      renderScenarioCards(options);
+      if (typeof onSelectRerender === 'function') {
+        onSelectRerender();
+      } else {
+        renderScenarioCards(options, unit);
+      }
     });
     els.scenarioList.appendChild(btn);
   }
@@ -812,6 +1044,10 @@ async function handleStartSession() {
   if (state.submitting || !state.me) return;
   if (!state.selectedScenarioId) {
     setBanner(els.lobbyAlert, 'warn', '請先選擇一個今天想練習的主題。');
+    return;
+  }
+  if (Number(state.me.activeUnit) === 3 && state.selectedScenarioId === CUSTOM_SELF_ID) {
+    setBanner(els.lobbyAlert, 'warn', '單元 3（同理他人）不提供「我自己的事」，請從題庫選擇一則故事。');
     return;
   }
 
@@ -866,12 +1102,72 @@ async function handleStartSession() {
       return;
     }
 
+    if (res.code === 'UNIT3_CUSTOM_SCENARIO_FORBIDDEN') {
+      setBanner(els.lobbyAlert, 'warn', '單元 3（同理他人）不提供「我自己的事」，請從題庫選擇一則故事。');
+      return;
+    }
+
     setBanner(els.lobbyAlert, 'danger', res.message);
     return;
   }
 
   if (res.data?.session) {
     applySessionState(res.data.session, { isNewSession: true });
+  }
+}
+
+function renderSessionStoryCard(session) {
+  const unit = Number(session.unit);
+  if (unit !== 3 && unit !== 4) {
+    els.sessionStoryCard.classList.add('hidden');
+    els.sessionStoryCard.textContent = '';
+    return;
+  }
+
+  const meta = findActiveItemMeta(session);
+  if (!meta) {
+    els.sessionStoryCard.classList.add('hidden');
+    els.sessionStoryCard.textContent = '';
+    return;
+  }
+
+  els.sessionStoryCard.textContent = '';
+  els.sessionStoryCard.classList.remove('hidden');
+
+  const topRow = document.createElement('div');
+  topRow.className = 'story-context-header';
+
+  const typeBadge = document.createElement('span');
+  typeBadge.className = 'badge badge--blue';
+  if (unit === 3) {
+    typeBadge.textContent = '故事卡';
+  } else if (meta.isCustomSelf) {
+    typeBadge.textContent = '自訂情境';
+  } else {
+    typeBadge.textContent = `情境題 · ${UNIT4_CATEGORY_LABELS[meta.category] || '人際練習'}`;
+  }
+  topRow.appendChild(typeBadge);
+
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'story-context-title';
+  titleEl.textContent = meta.label || meta.id;
+  topRow.appendChild(titleEl);
+
+  if (meta.characterNames.length > 0) {
+    const namesBadge = document.createElement('span');
+    namesBadge.className = 'badge badge--gray';
+    namesBadge.textContent = `故事角色：${meta.characterNames.join('、')}`;
+    topRow.appendChild(namesBadge);
+  }
+
+  els.sessionStoryCard.appendChild(topRow);
+
+  const bodyText = unit === 3 ? meta.storyText : meta.scenarioText;
+  if (bodyText) {
+    const p = document.createElement('p');
+    p.className = 'story-context-text';
+    p.textContent = bodyText;
+    els.sessionStoryCard.appendChild(p);
   }
 }
 
@@ -907,6 +1203,9 @@ function renderSessionView() {
   const noRam = session.currentPrompt && session.currentPrompt.inMemoryHistoryAvailable === false;
   els.sessionReloadNotice.classList.toggle('hidden', !noRam);
 
+  // 單元 3 故事卡 / 單元 4 情境卡（重整亦可還原）
+  renderSessionStoryCard(session);
+
   // 角色與 AI 引導氣泡
   const charSpec = findCharacterSpec(session.characterId);
   els.aiBubbleAvatar.textContent = '';
@@ -924,11 +1223,17 @@ function renderSessionView() {
     els.aiBubble.classList.add('hidden');
   }
 
-  // 若處於確認題子狀態
-  if (session.status === 'AWAITING_CRISIS_CONFIRM' && session.pendingCrisisConfirm) {
-    els.sessionStepTitle.textContent = '請先確認一下';
-    els.sessionStepPrompt.textContent = session.pendingCrisisConfirm.questionText;
-    renderCrisisConfirmStep(session.pendingCrisisConfirm);
+  // 若處於確認題子狀態（含 F5 重整續接還原）
+  if (session.status === 'AWAITING_CRISIS_CONFIRM') {
+    const confirmObj = session.pendingCrisisConfirm || {
+      stepId: session.currentStep,
+      questionText: FIXED_TEXTS.CRISIS_CONFIRM_QUESTION,
+      options: FIXED_TEXTS.CRISIS_CONFIRM_OPTIONS,
+    };
+    els.sessionStepTitle.textContent = '先輕輕確認一下';
+    els.sessionStepPrompt.textContent =
+      '不用緊張，這只是幫電腦程式確認需不需要請老師關心你，照你真實的想法選一個就好。';
+    renderCrisisConfirmStep(confirmObj);
     return;
   }
 
@@ -964,6 +1269,24 @@ function renderSessionView() {
     case 'U2_READY_TO_FINISH':
       renderReadyToFinish(2);
       break;
+    case 'U3_GUESS_FEELING_REASON':
+      renderU3GuessFeelingReason();
+      break;
+    case 'U3_FOLLOWUP_PROMPTS':
+      renderU3FollowupPrompts();
+      break;
+    case 'U3_READY_TO_FINISH':
+      renderReadyToFinish(3);
+      break;
+    case 'U4_FIRST_DRAFT':
+      renderU4FirstDraft();
+      break;
+    case 'U4_AI_FEEDBACK_AND_REWRITE':
+      renderU4FeedbackAndRewrite();
+      break;
+    case 'U4_READY_TO_FINISH':
+      renderReadyToFinish(4);
+      break;
     default:
       renderUnsupportedStep(session.currentStep);
       break;
@@ -981,6 +1304,12 @@ function getDefaultStepTitle(stepId) {
     U2_STRESS_AND_RATING: '步驟 2：最近讓你覺得有壓力的事',
     U2_CHOOSE_COPING: '步驟 3：從 3 個調適方法中選 1 個',
     U2_READY_TO_FINISH: '完成單元 2 練習',
+    U3_GUESS_FEELING_REASON: '步驟 1：猜猜這位同學的情緒與原因',
+    U3_FOLLOWUP_PROMPTS: '步驟 2：換個角度再多想一步',
+    U3_READY_TO_FINISH: '完成單元 3 練習',
+    U4_FIRST_DRAFT: '步驟 1：寫下你想怎麼對對方說',
+    U4_AI_FEEDBACK_AND_REWRITE: '步驟 2：看看回饋，決定要不要改寫一次',
+    U4_READY_TO_FINISH: '完成單元 4 練習',
   };
   return map[stepId] || '繼續練習';
 }
@@ -1105,9 +1434,12 @@ async function submitStepPayload(stepId, payload, submitBtnLabel = '送出下一
 async function submitCrisisConfirm(choice) {
   if (state.submitting || !state.session) return;
   const sessionId = state.session.sessionId;
-  const idemKey = getIdempotencyKey(sessionId, 'crisis-confirm');
+  const confirmStepKey = `crisis-confirm:${state.session.currentStep || 'pending'}`;
+  const idemKey = getIdempotencyKey(sessionId, confirmStepKey);
 
   state.submitting = true;
+  const confirmButtons = els.stepBody.querySelectorAll('.crisis-confirm-option');
+  for (const btn of confirmButtons) btn.disabled = true;
   setBanner(els.sessionAlert, 'info', '');
 
   const res = await apiRequest(`/api/sel/sessions/${encodeURIComponent(sessionId)}/crisis-confirm`, {
@@ -1117,15 +1449,26 @@ async function submitCrisisConfirm(choice) {
   });
 
   state.submitting = false;
+  for (const btn of confirmButtons) btn.disabled = false;
 
   if (!res.ok) {
-    if (handleSessionAuthError(res, els.sessionAlert)) return;
+    if (handleSessionAuthError(res, els.sessionAlert)) {
+      if (res.code === 'SESSION_CRISIS_STOPPED' || res.code === 'SESSION_TIME_EXPIRED') {
+        clearIdempotencyKey(sessionId, confirmStepKey);
+      }
+      return;
+    }
+    if (res.code === 'SESSION_BUSY' || res.code === 'MODERATION_UNAVAILABLE' || res.networkError) {
+      // 保留同一把 Idempotency-Key 以便安全重試
+      setBanner(els.sessionAlert, 'warn', '剛才的選擇還在處理或暫時斷線，請再點一次剛才的選項。');
+      return;
+    }
     setBanner(els.sessionAlert, 'warn', res.message);
     return;
   }
 
-  clearIdempotencyKey(sessionId, 'crisis-confirm');
-  if (res.data?.crisisStop?.triggered) {
+  clearIdempotencyKey(sessionId, confirmStepKey);
+  if (res.data?.crisisStop?.triggered || res.data?.session?.status === 'CRISIS_STOPPED') {
     clearAllSessionIdemKeys(sessionId);
     state.session = res.data.session || null;
     showView('crisis');
@@ -1138,18 +1481,71 @@ async function submitCrisisConfirm(choice) {
 
 function renderCrisisConfirmStep(confirm) {
   els.stepBody.textContent = '';
-  const grid = document.createElement('div');
-  grid.className = 'btn-group';
-  const opts = Array.isArray(confirm.options) ? confirm.options : [];
-  for (const opt of opts) {
+
+  const card = document.createElement('div');
+  card.className = 'crisis-confirm-card';
+  card.setAttribute('role', 'region');
+  card.setAttribute('aria-labelledby', 'crisis-confirm-question');
+
+  const badge = document.createElement('span');
+  badge.className = 'badge badge--blue';
+  badge.textContent = '溫和確認';
+  card.appendChild(badge);
+
+  const q = document.createElement('h2');
+  q.id = 'crisis-confirm-question';
+  q.className = 'crisis-confirm-question';
+  q.textContent = confirm.questionText || FIXED_TEXTS.CRISIS_CONFIRM_QUESTION;
+  card.appendChild(q);
+
+  const rawOpts = Array.isArray(confirm.options) && confirm.options.length > 0
+    ? confirm.options
+    : FIXED_TEXTS.CRISIS_CONFIRM_OPTIONS;
+
+  // 確保固定呈現三個受控選項（我自己也遇過、題目裡的同學、不想說）
+  const orderedIds = ['self_experienced', 'story_character', 'declined'];
+  const opts = orderedIds
+    .map((id) => rawOpts.find((o) => o.id === id))
+    .filter(Boolean);
+  const finalOpts = opts.length === 3 ? opts : rawOpts;
+
+  const list = document.createElement('div');
+  list.className = 'crisis-confirm-options';
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', '確認題選項');
+
+  for (const opt of finalOpts) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'btn btn--secondary';
-    btn.textContent = opt.label;
+    btn.className = 'choice-card crisis-confirm-option';
+    btn.dataset.choice = opt.id;
+
+    const title = document.createElement('span');
+    title.className = 'choice-card-title';
+    title.textContent = opt.label;
+    btn.appendChild(title);
+
+    const hintText = CRISIS_CONFIRM_OPTION_HINTS[opt.id];
+    if (hintText) {
+      const desc = document.createElement('span');
+      desc.className = 'choice-card-desc';
+      desc.textContent = hintText;
+      btn.appendChild(desc);
+    }
+
     btn.addEventListener('click', () => submitCrisisConfirm(opt.id));
-    grid.appendChild(btn);
+    list.appendChild(btn);
   }
-  els.stepBody.appendChild(grid);
+
+  card.appendChild(list);
+
+  const foot = document.createElement('p');
+  foot.className = 'field-hint';
+  foot.style.marginTop = '12px';
+  foot.textContent = '提醒：無論你怎麼選，這個系統都不會鎖住你的帳號。如果有需要，隨時都可以找老師聊聊。';
+  card.appendChild(foot);
+
+  els.stepBody.appendChild(card);
 }
 
 /* ---------- 單元 1 步驟 ---------- */
@@ -1864,13 +2260,665 @@ function renderU2ChooseCoping() {
   els.stepBody.appendChild(row);
 }
 
+/* ---------- 單元 3 步驟（同理他人：120 詞選 5 詞卡＋AI 雙追問） ---------- */
+
+function getUnit3WordLists() {
+  const cfg = state.me?.unitConfig || {};
+  const coreRaw = Array.isArray(cfg.emotionWordsCore30) ? cfg.emotionWordsCore30 : [];
+  const allRaw = Array.isArray(cfg.emotionWordsAll) ? cfg.emotionWordsAll : [];
+  const aiOpts = Array.isArray(state.session?.currentPrompt?.aiMessage?.options)
+    ? state.session.currentPrompt.aiMessage.options
+    : [];
+
+  const allWords = allRaw.length > 0 ? allRaw : coreRaw.length > 0 ? coreRaw : aiOpts;
+  const coreWords = coreRaw.length > 0 ? coreRaw : allWords.slice(0, 30);
+  const byId = new Map();
+  for (const w of allWords) {
+    if (w && w.id) byId.set(w.id, w);
+  }
+  for (const w of coreWords) {
+    if (w && w.id && !byId.has(w.id)) byId.set(w.id, w);
+  }
+  return { coreWords, allWords, byId };
+}
+
+function renderU3GuessFeelingReason() {
+  const { coreWords, allWords, byId } = getUnit3WordLists();
+  const selectedWordIds = new Set();
+  let expanded = false;
+  let searchQuery = '';
+
+  // 標題與「已選 X／5 詞」即時徽章
+  const header = document.createElement('div');
+  header.className = 'banner-row';
+  header.style.marginBottom = '10px';
+
+  const q1Label = document.createElement('span');
+  q1Label.className = 'field-label';
+  q1Label.textContent = `1. 你覺得這位同學現在可能有哪些情緒？（最多選 ${UNIT3_MAX_EMOTION_CARDS} 詞卡）`;
+
+  const countBadge = document.createElement('span');
+  countBadge.id = 'u3-selected-count';
+  countBadge.className = 'badge badge--blue';
+  countBadge.setAttribute('aria-live', 'polite');
+  countBadge.textContent = `已選 0／${UNIT3_MAX_EMOTION_CARDS} 詞`;
+
+  header.appendChild(q1Label);
+  header.appendChild(countBadge);
+  els.stepBody.appendChild(header);
+
+  // 已選詞卡列（收合或搜尋時仍可隨時取消）
+  const selectedTray = document.createElement('div');
+  selectedTray.id = 'u3-selected-pills';
+  selectedTray.className = 'selected-word-tray';
+  selectedTray.setAttribute('aria-live', 'polite');
+  els.stepBody.appendChild(selectedTray);
+
+  // 達 5 詞柔和鎖定提示
+  const maxHint = document.createElement('div');
+  maxHint.id = 'u3-max-hint';
+  maxHint.className = 'banner banner--info hidden';
+  maxHint.setAttribute('role', 'status');
+  maxHint.setAttribute('aria-live', 'polite');
+  maxHint.textContent =
+    `已選滿 ${UNIT3_MAX_EMOTION_CARDS} 個情緒詞卡囉！未選的詞卡先暫時鎖定；如果想換別的詞，點一下已選的詞就能取消。`;
+  els.stepBody.appendChild(maxHint);
+
+  // 關鍵字搜尋框＋展開更多情緒詞（共 120 詞）切換鈕
+  const toolbar = document.createElement('div');
+  toolbar.className = 'word-bank-toolbar';
+
+  const searchWrap = document.createElement('div');
+  searchWrap.className = 'word-search-wrap';
+
+  const searchInput = document.createElement('input');
+  searchInput.id = 'u3-word-search';
+  searchInput.type = 'search';
+  searchInput.className = 'input';
+  searchInput.placeholder = `輸入關鍵字尋找情緒詞（可搜尋全部 ${allWords.length} 詞，例：委屈、緊張）`;
+  searchInput.setAttribute('aria-label', '關鍵字過濾情緒詞');
+  searchInput.autocomplete = 'off';
+
+  const btnClearSearch = document.createElement('button');
+  btnClearSearch.id = 'btn-u3-clear-search';
+  btnClearSearch.type = 'button';
+  btnClearSearch.className = 'btn btn--ghost btn--sm hidden';
+  btnClearSearch.textContent = '清除搜尋';
+
+  searchWrap.appendChild(searchInput);
+  searchWrap.appendChild(btnClearSearch);
+  toolbar.appendChild(searchWrap);
+
+  const btnToggleExpand = document.createElement('button');
+  btnToggleExpand.id = 'btn-u3-toggle-words';
+  btnToggleExpand.type = 'button';
+  btnToggleExpand.className = 'btn btn--secondary';
+  btnToggleExpand.setAttribute('aria-expanded', 'false');
+  btnToggleExpand.textContent = `展開更多情緒詞（共 ${allWords.length} 詞）`;
+  if (allWords.length <= coreWords.length) {
+    btnToggleExpand.classList.add('hidden');
+  }
+  toolbar.appendChild(btnToggleExpand);
+  els.stepBody.appendChild(toolbar);
+
+  const listStatus = document.createElement('p');
+  listStatus.id = 'u3-word-list-status';
+  listStatus.className = 'field-hint';
+  listStatus.style.marginBottom = '10px';
+  els.stepBody.appendChild(listStatus);
+
+  const chipGrid = document.createElement('div');
+  chipGrid.id = 'u3-word-grid';
+  chipGrid.className = 'chip-grid';
+  chipGrid.setAttribute('role', 'group');
+  chipGrid.setAttribute('aria-label', '單元 3 情緒詞庫選項');
+  els.stepBody.appendChild(chipGrid);
+
+  const renderWordPicker = () => {
+    const selectedCount = selectedWordIds.size;
+    const atLimit = selectedCount >= UNIT3_MAX_EMOTION_CARDS;
+
+    countBadge.textContent = `已選 ${selectedCount}／${UNIT3_MAX_EMOTION_CARDS} 詞`;
+    countBadge.className = atLimit ? 'badge badge--yellow' : 'badge badge--blue';
+    maxHint.classList.toggle('hidden', !atLimit);
+
+    // 已選詞卡列
+    selectedTray.textContent = '';
+    if (selectedCount === 0) {
+      const emptyNote = document.createElement('span');
+      emptyNote.className = 'field-hint';
+      emptyNote.textContent = '尚未選擇情緒詞（請從下方點選 1 到 5 個最貼近的情緒詞）。';
+      selectedTray.appendChild(emptyNote);
+    } else {
+      for (const wid of selectedWordIds) {
+        const w = byId.get(wid) || { id: wid, label: wid };
+        const pill = document.createElement('span');
+        pill.className = 'selected-word-pill';
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = w.label;
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'selected-word-remove';
+        removeBtn.setAttribute('aria-label', `取消已選情緒詞 ${w.label}`);
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', () => {
+          selectedWordIds.delete(wid);
+          renderWordPicker();
+        });
+        pill.appendChild(labelSpan);
+        pill.appendChild(removeBtn);
+        selectedTray.appendChild(pill);
+      }
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    btnClearSearch.classList.toggle('hidden', !q);
+
+    let visibleWords;
+    if (q) {
+      visibleWords = allWords.filter((w) => String(w.label || '').toLowerCase().includes(q));
+      listStatus.textContent = `搜尋「${searchQuery.trim()}」：在全部 ${allWords.length} 個情緒詞中找到 ${visibleWords.length} 個符合的詞。`;
+      btnToggleExpand.classList.add('hidden');
+    } else {
+      visibleWords = expanded ? allWords : coreWords;
+      listStatus.textContent = expanded
+        ? `目前顯示全部 ${allWords.length} 個情緒詞（前面 30 個為常用核心詞）。`
+        : `目前顯示核心 ${coreWords.length} 個常用情緒詞，點上方按鈕可展開全部 ${allWords.length} 詞。`;
+      if (allWords.length > coreWords.length) {
+        btnToggleExpand.classList.remove('hidden');
+        btnToggleExpand.setAttribute('aria-expanded', String(expanded));
+        btnToggleExpand.textContent = expanded
+          ? `收合回核心 ${coreWords.length} 詞`
+          : `展開更多情緒詞（共 ${allWords.length} 詞）`;
+      }
+    }
+
+    chipGrid.textContent = '';
+    if (visibleWords.length === 0) {
+      const noMatch = document.createElement('p');
+      noMatch.className = 'field-hint';
+      noMatch.textContent = '找不到符合的情緒詞，可以換一個關鍵字或按「清除搜尋」看看全部詞卡。';
+      chipGrid.appendChild(noMatch);
+      return;
+    }
+
+    for (const w of visibleWords) {
+      const isSelected = selectedWordIds.has(w.id);
+      const isLocked = atLimit && !isSelected;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `chip-btn${isLocked ? ' chip-btn--locked' : ''}`;
+      btn.dataset.wordId = w.id;
+      btn.textContent = w.label;
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.disabled = isLocked;
+      if (isLocked) {
+        btn.setAttribute('aria-disabled', 'true');
+      }
+      btn.addEventListener('click', () => {
+        if (selectedWordIds.has(w.id)) {
+          selectedWordIds.delete(w.id);
+        } else if (selectedWordIds.size < UNIT3_MAX_EMOTION_CARDS) {
+          selectedWordIds.add(w.id);
+        }
+        renderWordPicker();
+      });
+      chipGrid.appendChild(btn);
+    }
+  };
+
+  searchInput.addEventListener('input', () => {
+    searchQuery = searchInput.value;
+    renderWordPicker();
+  });
+
+  btnClearSearch.addEventListener('click', () => {
+    searchQuery = '';
+    searchInput.value = '';
+    renderWordPicker();
+    searchInput.focus();
+  });
+
+  btnToggleExpand.addEventListener('click', () => {
+    expanded = !expanded;
+    renderWordPicker();
+  });
+
+  renderWordPicker();
+
+  // 推測原因輸入區
+  const reasonField = document.createElement('div');
+  reasonField.className = 'field';
+  reasonField.style.marginTop = '18px';
+
+  const reasonLabel = document.createElement('label');
+  reasonLabel.className = 'field-label';
+  reasonLabel.htmlFor = 'u3-reason-text';
+  reasonLabel.textContent = '2. 你為什麼覺得這位同學會有這些感受？（請不要寫真實姓名）';
+
+  const reasonTextarea = document.createElement('textarea');
+  reasonTextarea.id = 'u3-reason-text';
+  reasonTextarea.className = 'textarea';
+  reasonTextarea.placeholder = '例如：因為他跑最後一棒很努力，聽到有人說換人跑心裡一定會覺得很自責又委屈…';
+  reasonTextarea.maxLength = 1000;
+
+  const reasonCounter = document.createElement('p');
+  reasonCounter.className = 'field-hint';
+  reasonCounter.textContent = '目前字數：0 字';
+  reasonTextarea.addEventListener('input', () => {
+    reasonCounter.textContent = `目前字數：${countResearchChars(reasonTextarea.value)} 字`;
+  });
+
+  reasonField.appendChild(reasonLabel);
+  reasonField.appendChild(reasonTextarea);
+  reasonField.appendChild(reasonCounter);
+  els.stepBody.appendChild(reasonField);
+
+  const { row } = createSubmitRow('送出情緒猜測與原因', () => {
+    if (selectedWordIds.size === 0) {
+      setBanner(els.sessionAlert, 'warn', '請先至少挑選 1 個你猜這位同學可能有的情緒詞卡。');
+      return;
+    }
+    if (selectedWordIds.size > UNIT3_MAX_EMOTION_CARDS) {
+      setBanner(els.sessionAlert, 'warn', `最多只能選擇 ${UNIT3_MAX_EMOTION_CARDS} 個情緒詞卡喔。`);
+      return;
+    }
+    const text = reasonTextarea.value.trim();
+    if (!text) {
+      setBanner(els.sessionAlert, 'warn', '請先寫一下你為什麼覺得這位同學會有這些情緒。');
+      reasonTextarea.focus();
+      return;
+    }
+    submitStepPayload(
+      'U3_GUESS_FEELING_REASON',
+      {
+        guessedEmotionWordIds: Array.from(selectedWordIds),
+        text,
+      },
+      '送出情緒猜測與原因'
+    );
+  });
+  els.stepBody.appendChild(row);
+}
+
+function renderU3FollowupPrompts() {
+  const field1 = document.createElement('div');
+  field1.className = 'field';
+  const label1 = document.createElement('label');
+  label1.className = 'field-label';
+  label1.htmlFor = 'u3-other-feelings';
+  label1.textContent = '追問 1：除了剛才想到的，這位同學心裡可能還有什麼「其他情緒或想法」？';
+
+  const input1 = document.createElement('textarea');
+  input1.id = 'u3-other-feelings';
+  input1.className = 'textarea';
+  input1.placeholder = '例如：除了難過，他可能也有一點怕大家怪他，或覺得自己不夠好…';
+  input1.maxLength = 1000;
+
+  const counter1 = document.createElement('p');
+  counter1.className = 'field-hint';
+  counter1.textContent = '目前字數：0 字';
+  input1.addEventListener('input', () => {
+    counter1.textContent = `目前字數：${countResearchChars(input1.value)} 字`;
+  });
+
+  field1.appendChild(label1);
+  field1.appendChild(input1);
+  field1.appendChild(counter1);
+  els.stepBody.appendChild(field1);
+
+  const field2 = document.createElement('div');
+  field2.className = 'field';
+  const label2 = document.createElement('label');
+  label2.className = 'field-label';
+  label2.htmlFor = 'u3-wish-others-do';
+  label2.textContent = '追問 2：你覺得這時候，這位同學可能希望別人怎麼對待他或怎麼幫他？';
+
+  const input2 = document.createElement('textarea');
+  input2.id = 'u3-wish-others-do';
+  input2.className = 'textarea';
+  input2.placeholder = '例如：希望有人走過去拍拍他說「你已經很努力了」，不要一直責怪他…';
+  input2.maxLength = 1000;
+
+  const counter2 = document.createElement('p');
+  counter2.className = 'field-hint';
+  counter2.textContent = '目前字數：0 字';
+  input2.addEventListener('input', () => {
+    counter2.textContent = `目前字數：${countResearchChars(input2.value)} 字`;
+  });
+
+  field2.appendChild(label2);
+  field2.appendChild(input2);
+  field2.appendChild(counter2);
+  els.stepBody.appendChild(field2);
+
+  const { row } = createSubmitRow('送出兩個追問回答', () => {
+    const otherFeelingsText = input1.value.trim();
+    const wishOthersDoText = input2.value.trim();
+    if (!otherFeelingsText) {
+      setBanner(els.sessionAlert, 'warn', '請先回答追問 1（這位同學可能還有什麼其他感受）。');
+      input1.focus();
+      return;
+    }
+    if (!wishOthersDoText) {
+      setBanner(els.sessionAlert, 'warn', '請先回答追問 2（他可能希望別人怎麼對待他或幫他）。');
+      input2.focus();
+      return;
+    }
+    submitStepPayload(
+      'U3_FOLLOWUP_PROMPTS',
+      { otherFeelingsText, wishOthersDoText },
+      '送出兩個追問回答'
+    );
+  });
+  els.stepBody.appendChild(row);
+}
+
+/* ---------- 單元 4 步驟（建立人際關係：初稿→結構化回饋→改寫／不改寫雙分支） ---------- */
+
+function renderU4FirstDraft() {
+  const meta = findActiveItemMeta(state.session);
+  const field = document.createElement('div');
+  field.className = 'field';
+
+  const label = document.createElement('label');
+  label.className = 'field-label';
+  label.htmlFor = 'u4-first-draft-text';
+  label.textContent = meta?.isCustomSelf
+    ? '請先簡單寫出你遇到的事情，並寫下你打算怎麼對對方說（請不要寫真實姓名）'
+    : '請寫下你在這個情境裡，打算怎麼對對方說（請不要寫同學或老師的真實姓名）';
+
+  const textarea = document.createElement('textarea');
+  textarea.id = 'u4-first-draft-text';
+  textarea.className = 'textarea';
+  textarea.placeholder = meta?.isCustomSelf
+    ? '例如：最近我和朋友約好一起寫作業但他遲到了。我想跟他說：「我等你的時候有點擔心，希望下次如果有事可以先告訴我。」'
+    : '試著寫出你想對對方說的話，可以包含你的感受、具體想說的事，以及尊重對方的語氣…';
+  textarea.maxLength = 1000;
+
+  const counter = document.createElement('p');
+  counter.className = 'field-hint';
+  counter.textContent = '目前字數：0 字';
+  textarea.addEventListener('input', () => {
+    counter.textContent = `目前字數：${countResearchChars(textarea.value)} 字`;
+  });
+
+  field.appendChild(label);
+  field.appendChild(textarea);
+  field.appendChild(counter);
+  els.stepBody.appendChild(field);
+
+  const { row } = createSubmitRow('送出初稿看看回饋', () => {
+    const text = textarea.value.trim();
+    if (!text) {
+      setBanner(els.sessionAlert, 'warn', '請先寫下你打算對對方說的話喔。');
+      textarea.focus();
+      return;
+    }
+    submitStepPayload('U4_FIRST_DRAFT', { text }, '送出初稿看看回饋');
+  });
+  els.stepBody.appendChild(row);
+}
+
+function extractU4FeedbackPoints(session, meta) {
+  const cp = session?.currentPrompt || {};
+  const candidates = [
+    cp.feedbackPoints,
+    cp.rubricFeedback,
+    cp.rubricPoints,
+    cp.aiMessage?.rubricPoints,
+    meta?.rubricPoints,
+  ];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length > 0) {
+      return list.map((item) => {
+        if (typeof item === 'string') return { text: item, status: null };
+        return {
+          text: item.text || item.label || item.point || String(item),
+          status: typeof item.met === 'boolean' ? (item.met ? 'met' : 'tip') : null,
+        };
+      });
+    }
+  }
+  if (meta?.category === 'apologize') {
+    return [
+      { text: '有沒有說出自己做了什麼', status: null },
+      { text: '有沒有說出對方可能的感受或自己的歉意', status: null },
+      { text: '有沒有提出補救的行動（例如幫忙修好、陪對方去做）', status: null },
+    ];
+  }
+  return [
+    { text: '有沒有清楚說出自己的感受或想法', status: null },
+    { text: '有沒有具體說出希望對方怎麼做或下一步行動', status: null },
+    { text: '語氣是不是尊重對方、不指責或強迫', status: null },
+  ];
+}
+
+async function handleU4SkipAndComplete(skipBtn, rewriteBtn) {
+  if (state.submitting || !state.session) return;
+  const sessionId = state.session.sessionId;
+  const stepId = 'U4_AI_FEEDBACK_AND_REWRITE';
+  const idemKey = getIdempotencyKey(sessionId, `${stepId}:skip`);
+
+  state.submitting = true;
+  skipBtn.disabled = true;
+  rewriteBtn.disabled = true;
+  skipBtn.textContent = '完成處理中…';
+  setBanner(els.sessionAlert, 'info', '');
+
+  const stepRes = await apiRequest(`/api/sel/sessions/${encodeURIComponent(sessionId)}/step`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idemKey },
+    body: { stepId, payload: { didRewrite: false } },
+  });
+
+  if (!stepRes.ok) {
+    state.submitting = false;
+    skipBtn.disabled = false;
+    rewriteBtn.disabled = false;
+    skipBtn.textContent = '不改寫，直接完成';
+    if (handleSessionAuthError(stepRes, els.sessionAlert)) {
+      if (stepRes.code === 'SESSION_CRISIS_STOPPED' || stepRes.code === 'SESSION_TIME_EXPIRED') {
+        clearIdempotencyKey(sessionId, `${stepId}:skip`);
+      }
+      return;
+    }
+    if (
+      stepRes.code === 'SESSION_BUSY' ||
+      stepRes.code === 'MODERATION_UNAVAILABLE' ||
+      stepRes.code === 'LLM_UNAVAILABLE' ||
+      stepRes.networkError
+    ) {
+      setBanner(els.sessionAlert, 'warn', '系統目前有點忙碌或暫時斷線，請再按一次「不改寫，直接完成」。');
+      return;
+    }
+    setBanner(els.sessionAlert, 'danger', stepRes.message);
+    return;
+  }
+
+  clearIdempotencyKey(sessionId, `${stepId}:skip`);
+
+  if (stepRes.data?.crisisStop?.triggered || stepRes.data?.session?.status === 'CRISIS_STOPPED') {
+    state.submitting = false;
+    clearAllSessionIdemKeys(sessionId);
+    state.session = stepRes.data.session || null;
+    showView('crisis');
+    return;
+  }
+
+  const nextSession = stepRes.data?.session;
+  if (nextSession && nextSession.status === 'ACTIVE' && nextSession.currentStep === 'U4_READY_TO_FINISH') {
+    state.session = nextSession;
+    const compRes = await apiRequest(`/api/sel/sessions/${encodeURIComponent(sessionId)}/complete`, {
+      method: 'POST',
+      body: { action: 'finish' },
+    });
+    state.submitting = false;
+    if (!compRes.ok) {
+      if (handleSessionAuthError(compRes, els.sessionAlert)) return;
+      applySessionState(nextSession);
+      setBanner(els.sessionAlert, 'warn', compRes.message || '請再點一次完成這次練習。');
+      return;
+    }
+    clearAllSessionIdemKeys(sessionId);
+    if (compRes.data?.session) {
+      applySessionState(compRes.data.session);
+    } else {
+      renderEndedScreen('太棒了，你完成這次練習了！', '剛才的練習已經安全結束，暫存文字也已清除。');
+    }
+    return;
+  }
+
+  state.submitting = false;
+  if (nextSession) {
+    applySessionState(nextSession);
+  }
+}
+
+function renderU4FeedbackAndRewrite() {
+  const meta = findActiveItemMeta(state.session);
+  const feedbackPoints = extractU4FeedbackPoints(state.session, meta);
+
+  // 結構化回饋重點卡（包含道歉題「有沒有提出補救的行動」等規準）
+  const fbCard = document.createElement('div');
+  fbCard.id = 'u4-feedback-card';
+  fbCard.className = 'feedback-checklist-card';
+  fbCard.setAttribute('role', 'region');
+  fbCard.setAttribute('aria-label', '溝通回饋檢核重點');
+
+  const fbTitle = document.createElement('h2');
+  fbTitle.className = 'section-heading';
+  fbTitle.style.fontSize = '1.1rem';
+  fbTitle.style.marginBottom = '8px';
+  fbTitle.textContent = '回饋小檢查：可以一起對照這幾個重點';
+  fbCard.appendChild(fbTitle);
+
+  const ul = document.createElement('ul');
+  ul.className = 'feedback-checklist';
+  for (const pt of feedbackPoints) {
+    const li = document.createElement('li');
+    if (pt.status === 'met') {
+      li.textContent = `✓ ${pt.text}`;
+    } else if (pt.status === 'tip') {
+      li.textContent = `💡 可再補充：${pt.text}`;
+    } else {
+      li.textContent = pt.text;
+    }
+    ul.appendChild(li);
+  }
+  fbCard.appendChild(ul);
+  els.stepBody.appendChild(fbCard);
+
+  // 明確雙分支按鈕：「改寫一次」 vs 「不改寫，直接完成」
+  const branchHeading = document.createElement('p');
+  branchHeading.className = 'field-label';
+  branchHeading.style.marginTop = '18px';
+  branchHeading.textContent = '看完回饋後，接下來你想選哪一個？';
+  els.stepBody.appendChild(branchHeading);
+
+  const branchGrid = document.createElement('div');
+  branchGrid.className = 'u4-branch-grid';
+
+  const btnChooseRewrite = document.createElement('button');
+  btnChooseRewrite.id = 'btn-u4-choose-rewrite';
+  btnChooseRewrite.type = 'button';
+  btnChooseRewrite.className = 'choice-card';
+  btnChooseRewrite.setAttribute('aria-pressed', 'false');
+  const rwTitle = document.createElement('span');
+  rwTitle.className = 'choice-card-title';
+  rwTitle.textContent = '改寫一次';
+  const rwDesc = document.createElement('span');
+  rwDesc.className = 'choice-card-desc';
+  rwDesc.textContent = '參考上面的回饋重點，再重新寫一版更清楚、尊重對方的說法。';
+  btnChooseRewrite.appendChild(rwTitle);
+  btnChooseRewrite.appendChild(rwDesc);
+
+  const btnSkipComplete = document.createElement('button');
+  btnSkipComplete.id = 'btn-u4-skip-and-complete';
+  btnSkipComplete.type = 'button';
+  btnSkipComplete.className = 'choice-card';
+  const skTitle = document.createElement('span');
+  skTitle.className = 'choice-card-title';
+  skTitle.textContent = '不改寫，直接完成';
+  const skDesc = document.createElement('span');
+  skDesc.className = 'choice-card-desc';
+  skDesc.textContent = '覺得剛才寫的已經很棒了，直接完成這堂練習。';
+  btnSkipComplete.appendChild(skTitle);
+  btnSkipComplete.appendChild(skDesc);
+
+  branchGrid.appendChild(btnChooseRewrite);
+  branchGrid.appendChild(btnSkipComplete);
+  els.stepBody.appendChild(branchGrid);
+
+  // 改寫輸入區（點選「改寫一次」後展開）
+  const rewritePanel = document.createElement('div');
+  rewritePanel.id = 'u4-rewrite-panel';
+  rewritePanel.className = 'u4-rewrite-panel hidden';
+
+  const rwField = document.createElement('div');
+  rwField.className = 'field';
+  const rwLabel = document.createElement('label');
+  rwLabel.className = 'field-label';
+  rwLabel.htmlFor = 'u4-rewrite-text';
+  rwLabel.textContent = '請寫下你改寫後的版本（請不要寫同學或老師的真實姓名）';
+
+  const rwTextarea = document.createElement('textarea');
+  rwTextarea.id = 'u4-rewrite-text';
+  rwTextarea.className = 'textarea';
+  rwTextarea.placeholder = '照著剛剛的回饋，試著再說一次看看…';
+  rwTextarea.maxLength = 1000;
+
+  const rwCounter = document.createElement('p');
+  rwCounter.className = 'field-hint';
+  rwCounter.textContent = '目前字數：0 字';
+  rwTextarea.addEventListener('input', () => {
+    rwCounter.textContent = `目前字數：${countResearchChars(rwTextarea.value)} 字`;
+  });
+
+  rwField.appendChild(rwLabel);
+  rwField.appendChild(rwTextarea);
+  rwField.appendChild(rwCounter);
+  rewritePanel.appendChild(rwField);
+
+  const { row } = createSubmitRow('送出改寫稿', () => {
+    const rewriteText = rwTextarea.value.trim();
+    if (!rewriteText) {
+      setBanner(els.sessionAlert, 'warn', '請先寫下你的改寫版本，或改選「不改寫，直接完成」。');
+      rwTextarea.focus();
+      return;
+    }
+    submitStepPayload(
+      'U4_AI_FEEDBACK_AND_REWRITE',
+      { didRewrite: true, rewriteText },
+      '送出改寫稿'
+    );
+  });
+  rewritePanel.appendChild(row);
+  els.stepBody.appendChild(rewritePanel);
+
+  btnChooseRewrite.addEventListener('click', () => {
+    btnChooseRewrite.setAttribute('aria-pressed', 'true');
+    btnChooseRewrite.classList.add('choice-card--selected');
+    rewritePanel.classList.remove('hidden');
+    setBanner(els.sessionAlert, 'info', '');
+    rwTextarea.focus();
+  });
+
+  btnSkipComplete.addEventListener('click', () => {
+    handleU4SkipAndComplete(btnSkipComplete, btnChooseRewrite);
+  });
+}
+
 function renderReadyToFinish(unit) {
+  const finishCopy = {
+    1: '你已經完成認識情緒的所有步驟！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。',
+    2: '你已經挑好這次要試試看的壓力調適方法！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。',
+    3: '你已經完成同理他人的練習步驟！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。',
+    4: '你已經完成這次的人際關係溝通練習！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。',
+  };
   const box = document.createElement('div');
   box.className = 'banner banner--success';
-  box.textContent =
-    unit === 1
-      ? '你已經完成認識情緒的所有步驟！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。'
-      : '你已經挑好這次要試試看的壓力調適方法！按下面的按鈕就會正式完成這堂練習，並且清除暫存文字。';
+  box.textContent = finishCopy[unit] || finishCopy[1];
   els.stepBody.appendChild(box);
 
   const { row } = createSubmitRow('完成這次練習', () => completeSession('finish'));
