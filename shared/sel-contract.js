@@ -1,4 +1,4 @@
-// WithU 兒童 SEL v3 — 共享契約常數與工具（M0 裁決 A 鎖定版，純 Node ESM、零外部相依）
+// WithU 兒童 SEL v3 — 共享契約常數與工具（M2 WP-2.0 凍結版，純 Node ESM、零外部相依）
 
 function deepFreeze(obj) {
   if (obj === null || typeof obj !== 'object') return obj;
@@ -74,6 +74,8 @@ export const CRISIS_RESOLUTION_CODES = Object.freeze([
   'false_positive',
 ]);
 
+// 危機觸發來源受控枚舉（含 M2 供應商審核與 R5 關懷詞／關懷詞卡追溯）
+// 註：'input_confirm_story_character' 對應研究規格之確認題「題目裡的同學」（B 級）
 export const CRISIS_TRIGGER_SOURCES = Object.freeze([
   'input_keyword',
   'output_guard',
@@ -83,6 +85,42 @@ export const CRISIS_TRIGGER_SOURCES = Object.freeze([
   'input_confirm_declined',
   'input_confirm_abandoned',
   'input_confirm_expired',
+  'input_moderation',
+  'output_moderation',
+  'input_care_word',
+  'input_care_card',
+]);
+
+// CSV 第 51 欄 crisis_trigger_source 允許輸出值（已結束 session 絕不出現 input_confirm_pending）
+export const CSV_CRISIS_TRIGGER_SOURCES = Object.freeze([
+  '',
+  'input_keyword',
+  'input_moderation',
+  'input_care_word',
+  'input_care_card',
+  'output_guard',
+  'output_moderation',
+  'input_confirm_story_character',
+  'input_confirm_self',
+  'input_confirm_declined',
+  'input_confirm_abandoned',
+  'input_confirm_expired',
+]);
+
+// R5 單元 1／2 點選即標 B 級黃標（不停止）之關懷詞卡 ID（被冷落、被排擠、被拒絕）
+export const CARE_WORD_CARD_IDS = Object.freeze([
+  'E062',
+  'E063',
+  'E111',
+]);
+
+export const UNIT3_MAX_EMOTION_CARDS = 5;
+
+export const UNIT4_CATEGORIES = Object.freeze([
+  'invite',
+  'refuse',
+  'apologize',
+  'reconcile',
 ]);
 
 export const STRESS_CATEGORIES = Object.freeze([
@@ -172,7 +210,7 @@ export const ERROR_CODES = deepFreeze({
   LLM_UNAVAILABLE: { code: 'LLM_UNAVAILABLE', status: 503, retryable: true },
 });
 
-// 精確 1～50 欄表頭（順序完全對齊 contract-draft.md §8.2）
+// 精確 1～51 欄表頭（原第 1～50 欄順序與名稱完全不動，第 51 欄嚴格追加 crisis_trigger_source）
 export const CSV_HEADERS = Object.freeze([
   'session_id',
   'config_version',
@@ -224,6 +262,71 @@ export const CSV_HEADERS = Object.freeze([
   'crisis_level',
   'crisis_resolution',
   'coding_status',
+  'crisis_trigger_source',
+]);
+
+// M2 家長同意後 10% 原文抽樣、信封加密匯出與到期銷毀受控常數（預設 FREE_TEXT_RETENTION=false）
+export const RAW_SAMPLE_ENCRYPTION_ALG = 'RSA-OAEP-256+AES-256-GCM';
+export const RAW_SAMPLE_DEFAULT_RATE = 0.10;
+export const RAW_SAMPLE_MIN_RATE = 0.01;
+export const RAW_SAMPLE_MAX_RATE = 0.20;
+export const RAW_SAMPLE_DEFAULT_TTL_DAYS = 30;
+export const RAW_SAMPLE_MIN_TTL_DAYS = 7;
+export const RAW_SAMPLE_MAX_TTL_DAYS = 90;
+export const RAW_SAMPLE_PURGE_REASON_CODES = Object.freeze([
+  'coding_completed',
+  'parent_consent_withdrawn',
+  'study_closed',
+]);
+export const RAW_SAMPLE_PURGE_CONFIRM_CODE = 'PURGE_CONFIRMED';
+
+// M2 教師稽核動作與受控建置 CLI 常數（不變更既有 25 個 HTTP ERROR_CODES）
+export const TEACHER_AUDIT_ACTIONS = Object.freeze([
+  'UPDATE_CLASS',
+  'CLASSROOM_WINDOW_UPDATE',
+  'REISSUE_LOGIN_CODE',
+  'RESET_CLASS_RATE_LIMITS',
+  'REPLACE_CONTENT_PACK',
+  'RESOLVE_CRISIS_FLAG',
+  'EXPORT_CSV',
+  'EXPORT_ENCRYPTED_RAW_SAMPLES',
+  'PURGE_RAW_SAMPLES',
+  'CLI_CREATE_CLASS',
+  'CLI_CREATE_TEACHER',
+  'CLI_IMPORT_ROSTER',
+  'CLI_ROTATE_TEACHER_TOKEN',
+]);
+
+export const PROVISION_ROSTER_ALLOWED_HEADERS = Object.freeze([
+  'study_code',
+  'parent_sampling_consent',
+]);
+
+export const PROVISION_FORBIDDEN_PII_HEADERS = Object.freeze([
+  'name',
+  'student_name',
+  '姓名',
+  '名字',
+  '座號',
+  'seat',
+  'phone',
+  '電話',
+  'email',
+  'parent_name',
+  '家長姓名',
+  'id_number',
+  '身分證',
+]);
+
+export const PROVISION_CLI_ERROR_CODES = Object.freeze([
+  'PROVISION_INVALID_ARGS',
+  'PROVISION_PII_HEADER_REJECTED',
+  'PROVISION_UNSAFE_OUTPUT_PATH',
+  'PROVISION_DUPLICATE_CLASS',
+  'PROVISION_DUPLICATE_STUDY_CODE',
+  'PROVISION_INVALID_STUDY_CODE',
+  'PROVISION_CLASS_NOT_FOUND',
+  'PROVISION_FORBIDDEN_WILDCARD_SCOPE',
 ]);
 
 // 31 字元集（去除易混字元 0/O/1/I/L），9 碼約 44.6 bits 熵值

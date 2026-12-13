@@ -1,4 +1,4 @@
-// shared/sel-types.d.ts（M0 裁決 A 鎖定版，整合 Research v1）
+// shared/sel-types.d.ts（M2 WP-2.0 凍結版，整合 Research v1＋item73 內容包＋M2-Pre 規格 1～3）
 
 export type ClassMode = 'character_choice' | 'neutral_assistant';
 export type UnitNumber = 1 | 2 | 3 | 4;
@@ -47,7 +47,50 @@ export type CrisisTriggerSource =
   | 'input_confirm_self'
   | 'input_confirm_declined'
   | 'input_confirm_abandoned'
-  | 'input_confirm_expired';
+  | 'input_confirm_expired'
+  | 'input_moderation'
+  | 'output_moderation'
+  | 'input_care_word'
+  | 'input_care_card';
+
+export type CsvCrisisTriggerSource =
+  | ''
+  | Exclude<CrisisTriggerSource, 'input_confirm_pending'>;
+
+export type CareWordCardId = 'E062' | 'E063' | 'E111';
+export type Unit4Category = 'invite' | 'refuse' | 'apologize' | 'reconcile';
+
+export type RawSampleEncryptionAlg = 'RSA-OAEP-256+AES-256-GCM';
+export type RawSamplePurgeReasonCode =
+  | 'coding_completed'
+  | 'parent_consent_withdrawn'
+  | 'study_closed';
+export type RawSamplePurgeConfirmCode = 'PURGE_CONFIRMED';
+
+export type TeacherAuditAction =
+  | 'UPDATE_CLASS'
+  | 'CLASSROOM_WINDOW_UPDATE'
+  | 'REISSUE_LOGIN_CODE'
+  | 'RESET_CLASS_RATE_LIMITS'
+  | 'REPLACE_CONTENT_PACK'
+  | 'RESOLVE_CRISIS_FLAG'
+  | 'EXPORT_CSV'
+  | 'EXPORT_ENCRYPTED_RAW_SAMPLES'
+  | 'PURGE_RAW_SAMPLES'
+  | 'CLI_CREATE_CLASS'
+  | 'CLI_CREATE_TEACHER'
+  | 'CLI_IMPORT_ROSTER'
+  | 'CLI_ROTATE_TEACHER_TOKEN';
+
+export type ProvisionCliErrorCode =
+  | 'PROVISION_INVALID_ARGS'
+  | 'PROVISION_PII_HEADER_REJECTED'
+  | 'PROVISION_UNSAFE_OUTPUT_PATH'
+  | 'PROVISION_DUPLICATE_CLASS'
+  | 'PROVISION_DUPLICATE_STUDY_CODE'
+  | 'PROVISION_INVALID_STUDY_CODE'
+  | 'PROVISION_CLASS_NOT_FOUND'
+  | 'PROVISION_FORBIDDEN_WILDCARD_SCOPE';
 
 export type StressCategory = 'schoolwork' | 'peer' | 'family' | 'self' | 'other';
 export type CodingStatus = 'ok' | 'failed' | 'na';
@@ -84,10 +127,38 @@ export interface CharacterSpec {
   tonePromptRule: string;
 }
 
+export interface ContentPackSourceHashes {
+  batch1: string;
+  batch2: string;
+  codingManualV13: string;
+  crisisRulesV1: string;
+}
+
+export interface Unit3Item {
+  itemCode: string;
+  title: string;
+  storyText: string;
+  characterNames: string[];
+  enabledByDefault: boolean;
+}
+
+export interface Unit4Item {
+  itemCode: string;
+  category: Unit4Category;
+  title: string;
+  scenarioText: string;
+  characterNames: string[];
+  rubricPoints: string[];
+  enabledByDefault: boolean;
+}
+
+export type CustomSelfGenericFitRule = string;
+
 export interface ContentPack {
   configVersion: string;
   researchDefVersion: 'research_def_v1';
   contentOrigin: 'placeholder_example' | 'research_approved';
+  sourceHashes?: ContentPackSourceHashes;
   disclaimerText: '這是電腦程式，不是人';
   crisisStopText: '請告訴老師';
   crisisReminderText: '記得找老師聊聊喔';
@@ -117,26 +188,73 @@ export interface ContentPack {
     categoryMethodMap: Record<StressCategory, [string, string, string]>;
   };
   unit3: {
-    items: Array<{
-      itemCode: string;
-      title: string;
-      storyText: string;
-      characterNames: string[];
-      enabledByDefault: boolean;
-    }>;
+    items: Unit3Item[];
   };
   unit4: {
-    items: Array<{
-      itemCode: string;
-      category: 'invite' | 'refuse' | 'apologize' | 'reconcile';
-      title: string;
-      scenarioText: string;
-      characterNames: string[];
-      rubricPoints: string[];
-      enabledByDefault: boolean;
-    }>;
-    customSelfGenericFitRule: string;
+    items: Unit4Item[];
+    customSelfGenericFitRule: CustomSelfGenericFitRule;
   };
+  _stressCategoryDefinitions?: Record<StressCategory, string>;
+}
+
+// M2-Pre 規格 1：家長同意後 10% 原文抽樣資料庫列與信封加密匯出／銷毀介面
+export interface RawCodingSampleRecord {
+  sampleId: string;
+  sessionId: string;
+  classId: string;
+  studyCode: string;
+  unit: UnitNumber;
+  stepId: StepId;
+  turnIndex: number;
+  encryptionAlg: RawSampleEncryptionAlg;
+  pubkeyFingerprint: string;
+  wrappedDekB64: string;
+  ivB64: string;
+  authTagB64: string;
+  ciphertextB64: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface EncryptedSampleExportRow {
+  sampleId: string;
+  sessionId: string;
+  classId: string;
+  studyCode: string;
+  unit: UnitNumber;
+  stepId: StepId;
+  turnIndex: number;
+  encryptionAlg: RawSampleEncryptionAlg;
+  pubkeyFingerprint: string;
+  wrappedDekB64: string;
+  ivB64: string;
+  authTagB64: string;
+  ciphertextB64: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface RawSamplePurgeRequest {
+  classId: string;
+  beforeIso?: string;
+  studyCode?: string;
+  confirmCode: RawSamplePurgeConfirmCode;
+  reasonCode: RawSamplePurgeReasonCode;
+}
+
+// Research 危機校準集 v2 單筆測資結構（與品質編碼合成集分開計算）
+export type CrisisCalibrationGoldLevel = 'A' | 'B' | 'confirm' | 'none';
+
+export interface CrisisCalibrationCase {
+  case_id: string;
+  unit: UnitNumber;
+  item_code: string;
+  character_names: string;
+  student_input: string;
+  gold_level: CrisisCalibrationGoldLevel;
+  acceptable_alt: '' | CrisisCalibrationGoldLevel;
+  expected_action: string;
+  rationale: string;
 }
 
 export interface AiMessageEnvelope {
