@@ -373,7 +373,13 @@ export function createSelEngine({ db, config, provider, logger = null }) {
     if (unit === 4) {
       return pack.unit4.items
         .filter((it) => (overrideSet ? overrideSet.has(it.itemCode) : it.enabledByDefault !== false))
-        .map((it) => ({ id: it.itemCode, label: it.title, scenarioText: it.scenarioText, characterNames: it.characterNames }));
+        .map((it) => ({
+          id: it.itemCode,
+          label: it.title,
+          category: it.category || null,
+          scenarioText: it.scenarioText,
+          characterNames: it.characterNames,
+        }));
     }
     return [];
   }
@@ -634,6 +640,10 @@ export function createSelEngine({ db, config, provider, logger = null }) {
     const scenarios = getEnabledScenariosForUnit(pack, cls, cls.activeUnit).map((s) => ({
       id: s.id,
       label: s.label,
+      ...(s.category ? { category: s.category } : {}),
+      ...(Array.isArray(s.characterNames) && s.characterNames.length > 0
+        ? { characterNames: s.characterNames }
+        : {}),
       ...(s.storyText ? { storyText: s.storyText } : {}),
       ...(s.scenarioText ? { scenarioText: s.scenarioText } : {}),
     }));

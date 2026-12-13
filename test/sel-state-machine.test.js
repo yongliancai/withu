@@ -4,6 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import { CHARACTER_IDS, FIXED_TEXTS } from '../shared/sel-contract.js';
@@ -873,6 +876,7 @@ test('AC-FLOW-07 & AC-FLOW-08: 單元 4 雙模式（16 題＋custom_self、初�
     const meExp = await ctx.req('GET', '/api/sel/me', { cookie: expCookie });
     assert.equal(meExp.json.unitConfig.allowCustomSelf, true);
     assert.equal(meExp.json.unitConfig.scenarios.length, 16);
+    assert.ok(meExp.json.unitConfig.scenarios.every((s) => typeof s.category === 'string' && s.category.length > 0));
     const configVersion = meExp.json.configVersion;
 
     // 1. 實驗組：道歉題（U4_APO_01）初稿 → 回饋（含補救行動提示）→ 改寫一次 → 完成
@@ -979,6 +983,30 @@ test('AC-FLOW-07 & AC-FLOW-08: 單元 4 雙模式（16 題＋custom_self、初�
     assert.equal(rowSkip.completedVoluntarily, true);
     assert.equal(rowSkip.unitMetrics.u4_did_rewrite, false);
     assert.equal(rowSkip.unitMetrics.u4_rewrite_quality_score, undefined);
+
+    // 4. WP-2D 聯調迴歸：custom_self 回饋不可外洩研究編碼手冊術語，且前端 app.js 欄位與後端契約對齊
+    const customCheck = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctrlCookie,
+      body: { characterId: 'neutral', scenarioId: 'custom_self', clientConfigVersion: configVersion },
+    });
+    const customStep = await ctx.req('POST', `/api/sel/sessions/${customCheck.json.session.sessionId}/step`, {
+      cookie: ctrlCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U4_FIRST_DRAFT', payload: { text: '我想跟朋友說我等他有點擔心，下次可以先告訴我。' } },
+    });
+    assert.equal(customStep.status, 200);
+    assert.equal(customStep.json.aiMessage.text.includes('手冊'), false);
+    assert.equal(customStep.json.aiMessage.text.includes('request 欄'), false);
+    assert.equal(customStep.json.aiMessage.text.includes('。。'), false);
+
+    const appJsSrc = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'sel', 'app.js'),
+      'utf8'
+    );
+    assert.ok(appJsSrc.includes('selectedEmotionWordIds: Array.from(selectedWordIds)'));
+    assert.ok(appJsSrc.includes('followup1Text: otherFeelingsText'));
+    assert.ok(appJsSrc.includes('followup2Text: wishOthersDoText'));
+    assert.ok(appJsSrc.includes('{ didRewrite: true, text: rewriteText }'));
   } finally {
     await ctx.close();
   }

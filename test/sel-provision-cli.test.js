@@ -946,8 +946,31 @@ test('WP-2C-05: import-roster 重複 study_code 原子性零寫入與 verify-boo
     });
     assert.equal(vBadRetention.status, 1);
     assert.equal(vBadRetention.stdoutJson.ok, false);
+    assert.equal(vBadRetention.stdoutJson.configSummary.freeTextRetentionEnabled, true);
     assert.equal(vBadRetention.stdoutJson.rawSampling.valid, false);
     assert.ok(vBadRetention.stdoutJson.rawSampling.issues.length >= 2);
+
+    // 整合迴歸：FREE_TEXT_RETENTION=true 搭配合法 2048-bit RSA 公鑰應通過 verify-bootstrap 並輸出指紋
+    const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
+    const pubPath = path.join(tmpDir, 'valid-pub.pem');
+    fs.writeFileSync(pubPath, pubPem, 'utf8');
+    const vGoodRetention = runNodeScript(PROVISION_SCRIPT, ['verify-bootstrap'], {
+      ...env,
+      FREE_TEXT_RETENTION: 'true',
+      SEL_RAW_SAMPLE_RATE: '0.10',
+      SEL_RAW_SAMPLE_TTL_DAYS: '30',
+      SEL_RAW_EXPORT_PUBKEY_PATH: pubPath,
+      SEL_RAW_EXPORT_PUBKEY_PEM: undefined,
+    });
+    assert.equal(vGoodRetention.status, 0, vGoodRetention.stderr);
+    assert.equal(vGoodRetention.stdoutJson.ok, true);
+    assert.equal(vGoodRetention.stdoutJson.configSummary.freeTextRetentionEnabled, true);
+    assert.equal(vGoodRetention.stdoutJson.rawSampling.valid, true);
+    assert.equal(
+      vGoodRetention.stdoutJson.rawSampling.pubkeyFingerprint,
+      computePublicKeyFingerprint(pubPem)
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

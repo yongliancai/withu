@@ -2532,8 +2532,8 @@ function renderU3GuessFeelingReason() {
     submitStepPayload(
       'U3_GUESS_FEELING_REASON',
       {
-        guessedEmotionWordIds: Array.from(selectedWordIds),
-        text,
+        selectedEmotionWordIds: Array.from(selectedWordIds),
+        reasonText: text,
       },
       '送出情緒猜測與原因'
     );
@@ -2607,7 +2607,10 @@ function renderU3FollowupPrompts() {
     }
     submitStepPayload(
       'U3_FOLLOWUP_PROMPTS',
-      { otherFeelingsText, wishOthersDoText },
+      {
+        followup1Text: otherFeelingsText,
+        followup2Text: wishOthersDoText,
+      },
       '送出兩個追問回答'
     );
   });
@@ -2889,7 +2892,7 @@ function renderU4FeedbackAndRewrite() {
     }
     submitStepPayload(
       'U4_AI_FEEDBACK_AND_REWRITE',
-      { didRewrite: true, rewriteText },
+      { didRewrite: true, text: rewriteText },
       '送出改寫稿'
     );
   });

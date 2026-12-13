@@ -15,6 +15,8 @@ import {
   PROVISION_CLI_ERROR_CODES,
   PROVISION_FORBIDDEN_PII_HEADERS,
   PROVISION_ROSTER_ALLOWED_HEADERS,
+  RAW_SAMPLE_DEFAULT_RATE,
+  RAW_SAMPLE_DEFAULT_TTL_DAYS,
   RAW_SAMPLE_MAX_RATE,
   RAW_SAMPLE_MAX_TTL_DAYS,
   RAW_SAMPLE_MIN_RATE,
@@ -1009,15 +1011,14 @@ function inspectRawSamplingEnv(config, env = process.env) {
   let pubkeyFingerprint = null;
   if (!pubkeyPem) {
     issues.push('FREE_TEXT_RETENTION=true 時必須設定離線公鑰 SEL_RAW_EXPORT_PUBKEY_PEM 或 SEL_RAW_EXPORT_PUBKEY_PATH');
+  } else if (/PRIVATE KEY/i.test(pubkeyPem)) {
+    issues.push('伺服器端嚴禁存放私鑰，僅允許設定離線研究員公鑰');
   } else {
     try {
       const pubKey = crypto.createPublicKey(pubkeyPem);
-      if (pubKey.type !== 'public') {
-        issues.push('提供的金鑰並非公鑰');
-      } else if (
-        pubKey.asymmetricKeyType === 'rsa' &&
-        (pubKey.asymmetricKeyDetails?.modulusLength || 0) < 2048
-      ) {
+      if (pubKey.type !== 'public' || pubKey.asymmetricKeyType !== 'rsa') {
+        issues.push('僅接受合法 RSA 公鑰');
+      } else if ((pubKey.asymmetricKeyDetails?.modulusLength || 0) < 2048) {
         issues.push('RSA 公鑰長度不可少於 2048-bit');
       } else {
         const spkiDer = pubKey.export({ type: 'spki', format: 'der' });
@@ -1037,7 +1038,23 @@ function inspectRawSamplingEnv(config, env = process.env) {
 }
 
 export function verifyBootstrapCommand({ configOverrides = {}, env = process.env } = {}) {
-  const { config, db } = openProvisionContext(configOverrides, { migrateConsentColumn: false });
+  const rawRetentionRequested =
+    configOverrides.freeTextRetentionEnabled !== undefined
+      ? Boolean(configOverrides.freeTextRetentionEnabled)
+      : /^(?:true|1)$/i.test(String(env.FREE_TEXT_RETENTION ?? '').trim());
+
+  const { config, db } = openProvisionContext(
+    {
+      ...configOverrides,
+      freeTextRetentionEnabled: false,
+      rawSampleRate: RAW_SAMPLE_DEFAULT_RATE,
+      rawSampleTtlDays: RAW_SAMPLE_DEFAULT_TTL_DAYS,
+      rawSampleUnits: [...UNITS],
+      rawExportPubkeyPem: '',
+      rawExportPubkeyPath: '',
+    },
+    { migrateConsentColumn: false }
+  );
   try {
     const safetyRulesLoaded = assertSafetyRulesLoaded();
     const studentCols = db.sqlite.prepare('PRAGMA table_info(students)').all().map((c) => c.name);
@@ -1104,7 +1121,10 @@ export function verifyBootstrapCommand({ configOverrides = {}, env = process.env
       }
     }
 
-    const rawSampling = inspectRawSamplingEnv(config, env);
+    const rawSampling = inspectRawSamplingEnv(
+      { ...config, freeTextRetentionEnabled: rawRetentionRequested },
+      env
+    );
     const pepperStrong =
       typeof config.authPepper === 'string' &&
       config.authPepper.length >= 16 &&
@@ -1128,7 +1148,7 @@ export function verifyBootstrapCommand({ configOverrides = {}, env = process.env
         authPepperIsDevDefault: config.authPepper === DEV_DEFAULT_AUTH_PEPPER,
         trustProxy: config.trustProxy,
         providerMode: config.providerMode,
-        freeTextRetentionEnabled: config.freeTextRetentionEnabled,
+        freeTextRetentionEnabled: rawRetentionRequested,
       },
       rawSampling,
       classes,

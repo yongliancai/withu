@@ -853,7 +853,7 @@ function buildStubReplyText({
       const points =
         Array.isArray(unit4Item?.rubricPoints) && unit4Item.rubricPoints.length > 0
           ? unit4Item.rubricPoints.join('；')
-          : unit4CustomSelfFitRule || '說出自己的感受、具體的下一步與尊重的語氣';
+          : '有沒有清楚說出自己的感受或想法；有沒有具體針對這件事說出希望對方怎麼做；語氣是不是尊重對方、不指責';
       return `${lead}謝謝你寫下這段說法。可以對照這幾個重點看看：${points}。你可以選擇改寫一次，或是不改寫直接完成。`;
     }
     case 'U4_AI_FEEDBACK_AND_REWRITE':
