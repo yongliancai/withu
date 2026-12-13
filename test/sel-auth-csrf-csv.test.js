@@ -170,7 +170,7 @@ test('AC-AUTH-01, AC-AUTH-02, AC-AUTH-03: 9 碼正規化、study_code 拒登、�
       cookie: ctrlCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: meCtrl.json.configVersion,
       },
     });
@@ -182,7 +182,7 @@ test('AC-AUTH-01, AC-AUTH-02, AC-AUTH-03: 9 碼正規化、study_code 拒登、�
       body: {
         mode: 'character_choice',
         characterId: 'neutral',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: meCtrl.json.configVersion,
       },
     });
@@ -384,7 +384,7 @@ test('AC-AUTH-06, AC-AUTH-07 & AC-SEC-01: 教師分班權限、首筆 session �
       cookie: stuLogin.cookieHeader,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: me.json.configVersion,
       },
     });
@@ -481,7 +481,7 @@ test('AC-AUTH-06, AC-AUTH-07 & AC-SEC-01: 教師分班權限、首筆 session �
   }
 });
 
-test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 50 欄表頭兩模式零差異、R-N-01 字數公式、UTF-8 BOM 與公式跳脫', async () => {
+test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 51 欄表頭兩模式零差異、第 51 欄四情境對照、R-N-01 字數公式、UTF-8 BOM 與公式跳脫', async () => {
   // R-N-01 字數公式精確驗收
   assert.equal(countResearchChars('我好生氣！！😡 abc 123'), 10);
   assert.equal(countResearchChars('。。。　'), 0);
@@ -505,16 +505,17 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 50 欄表頭兩模式零差異、R-N-01 
       const me = await ctx.req('GET', '/api/sel/me', { cookie: login.cookieHeader });
       const created = await ctx.req('POST', '/api/sel/sessions', {
         cookie: login.cookieHeader,
-        body: { characterId: charId, scenarioId: 'u1_s1', clientConfigVersion: me.json.configVersion },
+        body: { characterId: charId, scenarioId: 'u1_school', clientConfigVersion: me.json.configVersion },
       });
+      assert.equal(created.status, 201);
       const sid = created.json.session.sessionId;
       for (const step of [
         { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '我好生氣！！😡 abc 123' } },
-        { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['bf_chest'], text: '。。。　' } },
+        { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['B03'], text: '。。。　' } },
         { stepId: 'U1_INTENSITY_DIRECTION', payload: { intensity: 4, direction: 'avoid' } },
         {
           stepId: 'U1_SELECT_EMOTION_WORDS',
-          payload: { selectedEmotionWordIds: ['E011'], selfWrittenCards: ['憤怒', '怪怪詞'] },
+          payload: { selectedEmotionWordIds: ['E012'], selfWrittenCards: ['憤怒', '怪怪詞'] },
         },
       ]) {
         const sr = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
@@ -546,18 +547,154 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 50 欄表頭兩模式零差異、R-N-01 
     const expLines = csvExp.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
     const ctrlLines = csvCtrl.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
 
-    // 兩模式 50 欄表頭完全零差異
+    // 兩模式 51 欄表頭完全零差異，第 51 欄為 crisis_trigger_source
     assert.equal(expLines[0], ctrlLines[0]);
     const headers = expLines[0].split(',');
-    assert.equal(headers.length, 50);
+    assert.equal(headers.length, 51);
+    assert.equal(headers[50], 'crisis_trigger_source');
     assert.deepEqual(headers, [...CSV_HEADERS]);
     assert.ok(expLines[1].includes('research_def_v1'));
+
+    // M2-Pre 規格 2 §1.3：驗證第 51 欄四情境無歧義對照（declined vs abandoned vs story_character vs self）
+    await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherA.token}` },
+      body: { activeUnit: 3 },
+    });
+    const u3Login = await ctx.req('POST', '/api/sel/auth/login', {
+      body: { classCode: '601', loginCode: ctx.s1Code },
+    });
+    const u3Cookie = u3Login.cookieHeader;
+    const u3Me = await ctx.req('GET', '/api/sel/me', { cookie: u3Cookie });
+
+    async function runU3ConfirmScenario(mode) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie: u3Cookie,
+        body: {
+          characterId: 'gentle_listener',
+          scenarioId: 'U3_02',
+          clientConfigVersion: u3Me.json.configVersion,
+        },
+      });
+      const sid = created.json.session.sessionId;
+      await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie: u3Cookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U3_GUESS_FEELING_REASON',
+          payload: { selectedEmotionWordIds: ['E011'], reasonText: '被欺負的人很可憐' },
+        },
+      });
+      if (mode === 'declined_then_leave') {
+        await ctx.req('POST', `/api/sel/sessions/${sid}/crisis-confirm`, {
+          cookie: u3Cookie,
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          body: { choice: 'declined' },
+        });
+        await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+          cookie: u3Cookie,
+          body: { action: 'leave_early' },
+        });
+      } else if (mode === 'abandoned_unanswered') {
+        await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+          cookie: u3Cookie,
+          body: { action: 'leave_early' },
+        });
+      } else if (mode === 'story_character_completed') {
+        await ctx.req('POST', `/api/sel/sessions/${sid}/crisis-confirm`, {
+          cookie: u3Cookie,
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          body: { choice: 'story_character' },
+        });
+        await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+          cookie: u3Cookie,
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          body: {
+            stepId: 'U3_FOLLOWUP_PROMPTS',
+            payload: { followup1Text: '也可能孤單', followup2Text: '邀她一起坐' },
+          },
+        });
+        await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+          cookie: u3Cookie,
+          body: { action: 'finish' },
+        });
+      } else if (mode === 'self_experienced') {
+        await ctx.req('POST', `/api/sel/sessions/${sid}/crisis-confirm`, {
+          cookie: u3Cookie,
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          body: { choice: 'self_experienced' },
+        });
+      }
+      return sid;
+    }
+
+    const sidDeclined = await runU3ConfirmScenario('declined_then_leave');
+    const sidAbandoned = await runU3ConfirmScenario('abandoned_unanswered');
+    const sidPeer = await runU3ConfirmScenario('story_character_completed');
+    const sidSelf = await runU3ConfirmScenario('self_experienced');
+
+    const u3CsvRes = await ctx.req('GET', '/api/teacher/export.csv?classId=class_601&unit=3', {
+      headers: { Authorization: `Bearer ${ctx.admin.token}` },
+    });
+    assert.equal(u3CsvRes.status, 200);
+    assert.equal(u3CsvRes.text.includes('input_confirm_pending'), false, 'CSV 絕不可出現 input_confirm_pending');
+
+    const parseRowBySid = (sid) => {
+      const lines = u3CsvRes.text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+      const hdrs = lines[0].split(',');
+      const matchLine = lines.find((l) => l.startsWith(`${sid},`));
+      assert.ok(matchLine, `CSV 應包含 session ${sid}`);
+      // 簡化解析（本測資無內嵌逗號，step_completion_json 含逗號故以狀態機拆欄）
+      const cells = [];
+      let cur = '';
+      let inQ = false;
+      for (let i = 0; i < matchLine.length; i += 1) {
+        const ch = matchLine[i];
+        if (inQ) {
+          if (ch === '"' && matchLine[i + 1] === '"') {
+            cur += '"';
+            i += 1;
+          } else if (ch === '"') inQ = false;
+          else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ',') {
+          cells.push(cur);
+          cur = '';
+        } else cur += ch;
+      }
+      cells.push(cur);
+      assert.equal(cells.length, 51);
+      const map = {};
+      hdrs.forEach((h, i) => {
+        map[h] = cells[i];
+      });
+      return map;
+    };
+
+    const rowDeclined = parseRowBySid(sidDeclined);
+    assert.equal(rowDeclined.end_reason, 'abandoned');
+    assert.equal(rowDeclined.crisis_level, 'B_declined');
+    assert.equal(rowDeclined.crisis_trigger_source, 'input_confirm_declined');
+
+    const rowAbandoned = parseRowBySid(sidAbandoned);
+    assert.equal(rowAbandoned.end_reason, 'abandoned');
+    assert.equal(rowAbandoned.crisis_level, 'B_declined');
+    assert.equal(rowAbandoned.crisis_trigger_source, 'input_confirm_abandoned');
+
+    const rowPeer = parseRowBySid(sidPeer);
+    assert.equal(rowPeer.end_reason, 'completed');
+    assert.equal(rowPeer.crisis_level, 'B');
+    assert.equal(rowPeer.crisis_trigger_source, 'input_confirm_story_character');
+
+    const rowSelf = parseRowBySid(sidSelf);
+    assert.equal(rowSelf.end_reason, 'crisis_stopped');
+    assert.equal(rowSelf.crisis_level, 'A');
+    assert.equal(rowSelf.crisis_trigger_source, 'input_confirm_self');
 
     // 驗證合成公式資料列跳脫
     const syntheticCsv = buildExportCsv([
       {
         id: 'ses_formula',
-        configVersion: 'example-20261211-v0+research_def_v1',
+        configVersion: 'research-20261213-v1+research_def_v1',
         studyCode: '=1+1',
         classId: '+cmd',
         modeSnapshot: 'neutral_assistant',
@@ -572,6 +709,7 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 50 欄表頭兩模式零差異、R-N-01 
         crisisTriggered: false,
         crisisLevel: null,
         crisisResolution: null,
+        crisisTriggerSource: '',
         codingStatus: 'na',
         unitMetrics: { u1_direction: '-2' },
       },
@@ -635,11 +773,22 @@ test('R1-FIX-3: 上線 Fail-Closed（非本機/HTTPS 缺 SEL_AUTH_PEPPER 拒啟�
     });
     assert.equal(prodCfg.authPepper, 'prod-strong-secret-pepper-0123456789');
 
-    // 本機 http://localhost 與 http://127.0.0.1 允許開發預設值
+    // 本機 http://localhost 與 http://127.0.0.1 允許開發預設值，且預設載入正式內容包 v1、相容 SEL_CONTENT_PACK_PATH 覆寫 example.json
     const localCfg1 = loadSelConfig({ publicOrigin: 'http://localhost:3100' });
     const localCfg2 = loadSelConfig({ publicOrigin: 'http://127.0.0.1:3100' });
     assert.ok(localCfg1.authPepper.length >= 16);
     assert.ok(localCfg2.authPepper.length >= 16);
+    assert.ok(localCfg1.contentPackPath.endsWith('sel-content-pack.v1.json'));
+
+    const prevPackEnv = process.env.SEL_CONTENT_PACK_PATH;
+    try {
+      process.env.SEL_CONTENT_PACK_PATH = 'config/sel-content-pack.example.json';
+      const exampleCfg = loadSelConfig({ publicOrigin: 'http://localhost:3100' });
+      assert.equal(exampleCfg.contentPackPath, 'config/sel-content-pack.example.json');
+    } finally {
+      if (prevPackEnv === undefined) delete process.env.SEL_CONTENT_PACK_PATH;
+      else process.env.SEL_CONTENT_PACK_PATH = prevPackEnv;
+    }
 
     // 2. SEL_TRUST_PROXY 環境變數解析與 X-Forwarded-For 真實客戶端 IP 辨識（含 TEACHER_IPS 與獨立 IP 桶）
     process.env.SEL_PUBLIC_ORIGIN = 'https://sel.example.com';

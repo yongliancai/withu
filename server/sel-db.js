@@ -106,6 +106,13 @@ const FORBIDDEN_AUDIT_KEYS = new Set([
   'rawtext',
   'studenttext',
   'aitext',
+  'maskedtext',
+  'ciphertext',
+  'ciphertext_b64',
+  'ciphertextb64',
+  'wrappeddek',
+  'wrapped_dek_b64',
+  'wrappeddekb64',
   'teachernote',
   'teacher_note',
   'note',
@@ -178,6 +185,7 @@ export function createSelDb({
       class_id TEXT NOT NULL REFERENCES classes(id),
       study_code TEXT UNIQUE NOT NULL,
       login_code_hash TEXT UNIQUE NOT NULL,
+      parent_sampling_consent INTEGER NOT NULL DEFAULT 0 CHECK(parent_sampling_consent IN (0, 1)),
       created_at TEXT NOT NULL
     );
 
@@ -290,7 +298,11 @@ export function createSelDb({
         'input_confirm_self',
         'input_confirm_declined',
         'input_confirm_abandoned',
-        'input_confirm_expired'
+        'input_confirm_expired',
+        'input_moderation',
+        'output_moderation',
+        'input_care_word',
+        'input_care_card'
       )),
       categories_json TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved')),
@@ -332,7 +344,34 @@ export function createSelDb({
       latency_ms INTEGER,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS sel_raw_coding_samples (
+      sample_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      study_code TEXT NOT NULL,
+      unit INTEGER NOT NULL,
+      step_id TEXT NOT NULL,
+      turn_index INTEGER NOT NULL,
+      encryption_alg TEXT NOT NULL,
+      pubkey_fingerprint TEXT NOT NULL,
+      wrapped_dek_b64 TEXT NOT NULL,
+      iv_b64 TEXT NOT NULL,
+      auth_tag_b64 TEXT NOT NULL,
+      ciphertext_b64 TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      FOREIGN KEY (session_id) REFERENCES sel_sessions(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_raw_samples_expires ON sel_raw_coding_samples(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_raw_samples_class_unit ON sel_raw_coding_samples(class_id, unit);
   `);
+
+  // 既有舊 DB 安全補欄：students.parent_sampling_consent
+  const studentCols = sqlite.prepare('PRAGMA table_info(students)').all().map((c) => c.name);
+  if (!studentCols.includes('parent_sampling_consent')) {
+    sqlite.exec('ALTER TABLE students ADD COLUMN parent_sampling_consent INTEGER NOT NULL DEFAULT 0');
+  }
 
   // 載入預設 ContentPack（若尚無啟用內容包）
   const existingPackCount = sqlite.prepare('SELECT COUNT(*) AS cnt FROM content_packs').get().cnt;
@@ -413,6 +452,39 @@ export function createSelDb({
       startedAt: row.started_at,
       expiresAt: row.expires_at,
       endedAt: row.ended_at || null,
+    };
+  }
+
+  function hydrateStudent(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      classId: row.class_id,
+      studyCode: row.study_code,
+      loginCodeHash: row.login_code_hash,
+      parentSamplingConsent: Boolean(row.parent_sampling_consent),
+      createdAt: row.created_at,
+    };
+  }
+
+  function hydrateRawSample(row) {
+    if (!row) return null;
+    return {
+      sampleId: row.sample_id,
+      sessionId: row.session_id,
+      classId: row.class_id,
+      studyCode: row.study_code,
+      unit: row.unit,
+      stepId: row.step_id,
+      turnIndex: row.turn_index,
+      encryptionAlg: row.encryption_alg,
+      pubkeyFingerprint: row.pubkey_fingerprint,
+      wrappedDekB64: row.wrapped_dek_b64,
+      ivB64: row.iv_b64,
+      authTagB64: row.auth_tag_b64,
+      ciphertextB64: row.ciphertext_b64,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
     };
   }
 
@@ -573,54 +645,55 @@ export function createSelDb({
     },
 
     // ---------- Students ----------
-    createStudent({ id, classId, studyCode, loginCodeHash }) {
+    createStudent({ id, classId, studyCode, loginCodeHash, parentSamplingConsent = false }) {
       const studentId = id || `stu_${crypto.randomUUID()}`;
       const ts = formatTaipeiIso(now());
       sqlite
         .prepare(
-          `INSERT INTO students (id, class_id, study_code, login_code_hash, created_at)
-           VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO students (id, class_id, study_code, login_code_hash, parent_sampling_consent, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .run(studentId, classId, String(studyCode), String(loginCodeHash), ts);
+        .run(
+          studentId,
+          classId,
+          String(studyCode),
+          String(loginCodeHash),
+          parentSamplingConsent ? 1 : 0,
+          ts
+        );
       return api.getStudentById(studentId);
     },
 
     getStudentById(studentId) {
-      const row = sqlite.prepare('SELECT * FROM students WHERE id = ?').get(studentId);
-      if (!row) return null;
-      return {
-        id: row.id,
-        classId: row.class_id,
-        studyCode: row.study_code,
-        loginCodeHash: row.login_code_hash,
-        createdAt: row.created_at,
-      };
+      return hydrateStudent(sqlite.prepare('SELECT * FROM students WHERE id = ?').get(studentId));
     },
 
     getStudentByStudyCode(studyCode) {
-      const row = sqlite.prepare('SELECT * FROM students WHERE study_code = ?').get(String(studyCode));
-      if (!row) return null;
-      return {
-        id: row.id,
-        classId: row.class_id,
-        studyCode: row.study_code,
-        loginCodeHash: row.login_code_hash,
-        createdAt: row.created_at,
-      };
+      return hydrateStudent(
+        sqlite.prepare('SELECT * FROM students WHERE study_code = ?').get(String(studyCode))
+      );
     },
 
     getStudentByClassAndLoginHash(classId, loginCodeHash) {
-      const row = sqlite
-        .prepare('SELECT * FROM students WHERE class_id = ? AND login_code_hash = ?')
-        .get(classId, String(loginCodeHash));
-      if (!row) return null;
-      return {
-        id: row.id,
-        classId: row.class_id,
-        studyCode: row.study_code,
-        loginCodeHash: row.login_code_hash,
-        createdAt: row.created_at,
-      };
+      return hydrateStudent(
+        sqlite
+          .prepare('SELECT * FROM students WHERE class_id = ? AND login_code_hash = ?')
+          .get(classId, String(loginCodeHash))
+      );
+    },
+
+    setStudentParentSamplingConsent(studentId, consent) {
+      sqlite
+        .prepare('UPDATE students SET parent_sampling_consent = ? WHERE id = ?')
+        .run(consent ? 1 : 0, studentId);
+      return api.getStudentById(studentId);
+    },
+
+    setStudentParentSamplingConsentByStudyCode(studyCode, consent) {
+      sqlite
+        .prepare('UPDATE students SET parent_sampling_consent = ? WHERE study_code = ?')
+        .run(consent ? 1 : 0, String(studyCode));
+      return api.getStudentByStudyCode(studyCode);
     },
 
     updateStudentLoginHash(studentId, newLoginCodeHash) {
@@ -1099,14 +1172,7 @@ export function createSelDb({
         .prepare(
           `SELECT
              ss.*,
-             st.study_code,
-             (
-               SELECT cf.crisis_resolution
-               FROM crisis_flags cf
-               WHERE cf.session_id = ss.id
-               ORDER BY CASE WHEN cf.crisis_level = 'A' THEN 0 ELSE 1 END, cf.created_at DESC
-               LIMIT 1
-             ) AS latest_crisis_resolution
+             st.study_code
            FROM sel_sessions ss
            JOIN students st ON st.id = ss.student_id
            ${where}
@@ -1114,11 +1180,241 @@ export function createSelDb({
         )
         .all(...params);
 
-      return rows.map((row) => ({
-        ...hydrateSession(row),
-        studyCode: row.study_code,
-        crisisResolution: row.latest_crisis_resolution || null,
-      }));
+      // 同一 session 多筆 crisis_flags 決選規則：A > B_declined > B，同級取最早第一筆（排除 input_confirm_pending）
+      const primaryFlagStmt = sqlite.prepare(
+        `SELECT crisis_level, crisis_resolution, trigger_source
+         FROM crisis_flags
+         WHERE session_id = ? AND trigger_source != 'input_confirm_pending'
+         ORDER BY CASE crisis_level WHEN 'A' THEN 0 WHEN 'B_declined' THEN 1 ELSE 2 END ASC,
+                  created_at ASC,
+                  rowid ASC
+         LIMIT 1`
+      );
+
+      return rows.map((row) => {
+        const primaryFlag = primaryFlagStmt.get(row.id) || null;
+        const hydrated = hydrateSession(row);
+        return {
+          ...hydrated,
+          studyCode: row.study_code,
+          crisisLevel: primaryFlag ? primaryFlag.crisis_level : hydrated.crisisLevel,
+          crisisResolution: primaryFlag ? primaryFlag.crisis_resolution || null : null,
+          crisisTriggerSource: primaryFlag ? primaryFlag.trigger_source || '' : '',
+        };
+      });
+    },
+
+    // ---------- Raw Coding Samples (10% Envelope-Encrypted Retention) ----------
+    insertRawCodingSample(sample) {
+      const sampleId = sample.sampleId || `smp_${crypto.randomUUID()}`;
+      sqlite
+        .prepare(
+          `INSERT INTO sel_raw_coding_samples (
+             sample_id, session_id, class_id, study_code, unit, step_id, turn_index,
+             encryption_alg, pubkey_fingerprint, wrapped_dek_b64, iv_b64, auth_tag_b64,
+             ciphertext_b64, created_at, expires_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          sampleId,
+          sample.sessionId,
+          sample.classId,
+          sample.studyCode,
+          Number(sample.unit),
+          sample.stepId,
+          Number(sample.turnIndex),
+          sample.encryptionAlg,
+          sample.pubkeyFingerprint,
+          sample.wrappedDekB64,
+          sample.ivB64,
+          sample.authTagB64,
+          sample.ciphertextB64,
+          sample.createdAt,
+          sample.expiresAt
+        );
+      return hydrateRawSample(
+        sqlite.prepare('SELECT * FROM sel_raw_coding_samples WHERE sample_id = ?').get(sampleId)
+      );
+    },
+
+    countRawCodingSamples({ sessionId = null, classId = null, studyCode = null } = {}) {
+      const clauses = [];
+      const params = [];
+      if (sessionId) {
+        clauses.push('session_id = ?');
+        params.push(sessionId);
+      }
+      if (classId) {
+        clauses.push('class_id = ?');
+        params.push(classId);
+      }
+      if (studyCode) {
+        clauses.push('study_code = ?');
+        params.push(studyCode);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      return sqlite.prepare(`SELECT COUNT(*) AS cnt FROM sel_raw_coding_samples ${where}`).get(...params).cnt;
+    },
+
+    listRawCodingSamplesForExport({
+      allowedClassIds = null,
+      classId = null,
+      unit = null,
+      from = null,
+      to = null,
+    } = {}) {
+      const clauses = [];
+      const params = [];
+
+      if (Array.isArray(allowedClassIds)) {
+        if (allowedClassIds.length === 0) return [];
+        clauses.push(`class_id IN (${allowedClassIds.map(() => '?').join(',')})`);
+        params.push(...allowedClassIds);
+      }
+      if (classId) {
+        clauses.push('class_id = ?');
+        params.push(classId);
+      }
+      if (unit !== null && unit !== undefined && unit !== '') {
+        clauses.push('unit = ?');
+        params.push(Number(unit));
+      }
+      if (from) {
+        clauses.push('created_at >= ?');
+        params.push(String(from));
+      }
+      if (to) {
+        clauses.push('created_at <= ?');
+        params.push(String(to));
+      }
+
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const rows = sqlite
+        .prepare(
+          `SELECT * FROM sel_raw_coding_samples
+           ${where}
+           ORDER BY created_at ASC, turn_index ASC, sample_id ASC`
+        )
+        .all(...params);
+      return rows.map(hydrateRawSample);
+    },
+
+    deleteRawCodingSamplesBySession(sessionId) {
+      const tx = sqlite.transaction((sid) => {
+        const cnt = sqlite
+          .prepare('SELECT COUNT(*) AS cnt FROM sel_raw_coding_samples WHERE session_id = ?')
+          .get(sid).cnt;
+        if (cnt === 0) return 0;
+        sqlite
+          .prepare(
+            `UPDATE sel_raw_coding_samples
+             SET ciphertext_b64 = '', wrapped_dek_b64 = '', iv_b64 = '', auth_tag_b64 = ''
+             WHERE session_id = ?`
+          )
+          .run(sid);
+        sqlite.prepare('DELETE FROM sel_raw_coding_samples WHERE session_id = ?').run(sid);
+        return cnt;
+      });
+      return tx(sessionId);
+    },
+
+    purgeExpiredRawCodingSamples(nowIso = formatTaipeiIso(now())) {
+      const nowMs = Date.parse(nowIso);
+      const tx = sqlite.transaction(() => {
+        const allRows = sqlite
+          .prepare('SELECT sample_id, expires_at FROM sel_raw_coding_samples')
+          .all();
+        const expiredIds = allRows
+          .filter((r) => {
+            const expMs = Date.parse(r.expires_at);
+            return Number.isFinite(expMs) ? expMs <= nowMs : r.expires_at <= nowIso;
+          })
+          .map((r) => r.sample_id);
+
+        if (expiredIds.length === 0) return { purgedCount: 0 };
+
+        const overwriteStmt = sqlite.prepare(
+          `UPDATE sel_raw_coding_samples
+           SET ciphertext_b64 = '', wrapped_dek_b64 = '', iv_b64 = '', auth_tag_b64 = ''
+           WHERE sample_id = ?`
+        );
+        const deleteStmt = sqlite.prepare('DELETE FROM sel_raw_coding_samples WHERE sample_id = ?');
+        for (const id of expiredIds) {
+          overwriteStmt.run(id);
+          deleteStmt.run(id);
+        }
+        return { purgedCount: expiredIds.length };
+      });
+      return tx();
+    },
+
+    purgeRawCodingSamples({
+      classId = null,
+      beforeIso = null,
+      studyCode = null,
+      withdrawConsent = false,
+    } = {}) {
+      const beforeMs = beforeIso ? Date.parse(beforeIso) : null;
+      const tx = sqlite.transaction(() => {
+        const clauses = [];
+        const params = [];
+        if (classId) {
+          clauses.push('class_id = ?');
+          params.push(classId);
+        }
+        if (studyCode) {
+          clauses.push('study_code = ?');
+          params.push(studyCode);
+        }
+        const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+        const candidateRows = sqlite
+          .prepare(`SELECT sample_id, created_at FROM sel_raw_coding_samples ${where}`)
+          .all(...params);
+
+        const targetIds = candidateRows
+          .filter((r) => {
+            if (beforeMs === null || !Number.isFinite(beforeMs)) return true;
+            const createdMs = Date.parse(r.created_at);
+            return Number.isFinite(createdMs) ? createdMs <= beforeMs : r.created_at <= beforeIso;
+          })
+          .map((r) => r.sample_id);
+
+        const overwriteStmt = sqlite.prepare(
+          `UPDATE sel_raw_coding_samples
+           SET ciphertext_b64 = '', wrapped_dek_b64 = '', iv_b64 = '', auth_tag_b64 = ''
+           WHERE sample_id = ?`
+        );
+        const deleteStmt = sqlite.prepare('DELETE FROM sel_raw_coding_samples WHERE sample_id = ?');
+        for (const id of targetIds) {
+          overwriteStmt.run(id);
+          deleteStmt.run(id);
+        }
+
+        let consentWithdrawn = false;
+        if (withdrawConsent && studyCode) {
+          const info = classId
+            ? sqlite
+                .prepare(
+                  'UPDATE students SET parent_sampling_consent = 0 WHERE study_code = ? AND class_id = ?'
+                )
+                .run(String(studyCode), String(classId))
+            : sqlite
+                .prepare('UPDATE students SET parent_sampling_consent = 0 WHERE study_code = ?')
+                .run(String(studyCode));
+          consentWithdrawn = (info?.changes ?? 0) > 0;
+        }
+
+        return { purgedCount: targetIds.length, consentWithdrawn };
+      });
+      return tx();
+    },
+
+    runIncrementalVacuum() {
+      try {
+        sqlite.exec('PRAGMA incremental_vacuum');
+      } catch {
+        // ignore if auto_vacuum not enabled
+      }
     },
 
     // ---------- Audit & System Logs ----------

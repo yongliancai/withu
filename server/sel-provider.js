@@ -1,12 +1,15 @@
-// WithU 兒童 SEL v3 — Provider Adapter、本機去識別遮蔽與全 4 類對外呼叫 Payload 防火牆（必修 2、14＋Research v1 §6）
-// 嚴禁讀取 .env* 或真實 API Key；M1 預設強制 StubProviderAdapter，OpenAiProviderAdapter 僅供 mock 單元測試。
+// WithU 兒童 SEL v3 — Provider Adapter、本機去識別遮蔽（含複姓）、信封加密與全 4 類對外呼叫 Payload 防火牆（M2）
+// 嚴禁讀取 .env* 或真實 API Key；預設強制 StubProviderAdapter，OpenAiProviderAdapter 僅供 mock 單元測試。
 
+import crypto from 'node:crypto';
 import {
   CHARACTER_IDS,
+  RAW_SAMPLE_ENCRYPTION_ALG,
   STRESS_CATEGORIES,
   TIMEOUTS_MS,
   normalizeLoginCode,
 } from '../shared/sel-contract.js';
+import { COMPOUND_SURNAMES } from './sel-safety-rules.js';
 import { SelError } from './sel-config.js';
 
 const FORBIDDEN_GROUP_WORDS = Object.freeze([
@@ -38,6 +41,11 @@ const COMMON_SURNAMES =
   '陳林黃張李王吳劉蔡楊許鄭謝郭洪曾邱廖賴徐周葉蘇莊江呂何羅高蕭潘朱簡鍾彭游詹胡施沈余趙盧梁顏柯孫魏翁戴范宋方鄧杜傅侯曹薛丁卓阮馬董溫唐藍石蔣古紀姚連馮歐程湯田康姜白汪鄒尤巫鐘黎涂龔嚴韓袁金童陸夏柳邵';
 
 const SURNAME_SET = new Set([...COMMON_SURNAMES]);
+const COMPOUND_SURNAME_SET = new Set(COMPOUND_SURNAMES);
+const COMPOUND_SURNAME_ALTERNATION = [...COMPOUND_SURNAMES]
+  .sort((a, b) => b.length - a.length)
+  .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|');
 
 // 排除常見動詞／虛詞，避免誤把動詞吃進人名
 const NON_NAME_CHARS =
@@ -45,13 +53,13 @@ const NON_NAME_CHARS =
 
 const NON_NAME_CHAR_SET = new Set([...NON_NAME_CHARS]);
 
-// 優先完整遮蔽「姓氏＋(可選空白)＋稱謂」，避免截壞稱謂（如「林同學」→「[同學]」）
+// 優先完整遮蔽「複姓或單姓＋(可選空白)＋稱謂」，避免截壞稱謂（如「歐陽老師」→「[老師]」、「林同學」→「[同學]」）
 const STAFF_TITLE_RE = new RegExp(
-  `(?:[${COMMON_SURNAMES}]|[A-Za-z])[ \\t]*(?:老師|導師|主任|校長|教練|心理師|輔導師|醫師|醫生)`,
+  `(?:${COMPOUND_SURNAME_ALTERNATION}|[${COMMON_SURNAMES}]|[A-Za-z])[ \\t]*(?:老師|導師|主任|校長|教練|心理師|輔導師|醫師|醫生)`,
   'gu'
 );
 const PEER_TITLE_RE = new RegExp(
-  `[${COMMON_SURNAMES}][ \\t]*(?:同學|學長|學姊|學姐|學弟|學妹)`,
+  `(?:${COMPOUND_SURNAME_ALTERNATION}|[${COMMON_SURNAMES}])[ \\t]*(?:同學|學長|學姊|學姐|學弟|學妹)`,
   'gu'
 );
 const SCHOOL_NAME_RE =
@@ -366,6 +374,38 @@ function maskChineseNames(text) {
       }
     }
 
+    // 優先匹配「複姓＋(可選空白)＋1~2 個中文字」（修掉歐陽娜娜→[同學]娜、司馬光→司[同學]）
+    if (i + 1 < text.length) {
+      const twoChar = text.slice(i, i + 2);
+      if (COMPOUND_SURNAME_SET.has(twoChar)) {
+        let j = i + 2;
+        const hasSpace = j < text.length && (text[j] === ' ' || text[j] === '\t');
+        if (hasSpace) j += 1;
+
+        let given = '';
+        while (
+          given.length < 2 &&
+          j < text.length &&
+          isCjkChar(text[j]) &&
+          !NON_NAME_CHAR_SET.has(text[j])
+        ) {
+          given += text[j];
+          j += 1;
+        }
+
+        if (given.length >= 1) {
+          if (!hasSpace && NON_NAME_WORDS.has(twoChar + given)) {
+            out += twoChar + given;
+            i = j;
+            continue;
+          }
+          out += '[同學]';
+          i = j;
+          continue;
+        }
+      }
+    }
+
     const ch = text[i];
     if (SURNAME_SET.has(ch)) {
       const prevChar = i > 0 ? text[i - 1] : '';
@@ -460,10 +500,59 @@ export function maskSensitiveText(rawText, runtimeTokens = {}) {
   // 4. 學校名稱（…國小、…國中）→ [學校]
   masked = masked.replace(SCHOOL_NAME_RE, '[學校]');
 
-  // 5. 不論前導字元，全面遮蔽「常見姓氏＋(可選空白)＋1~2 個中文字」→ [同學]
+  // 5. 不論前導字元，全面遮蔽「複姓／常見姓氏＋(可選空白)＋1~2 個中文字」→ [同學]
   masked = maskChineseNames(masked);
 
   return masked;
+}
+
+// 10% 原文抽樣信封加密（RSA-OAEP-SHA256 包裹全新 32-byte DEK＋AES-256-GCM；加密後立即清除記憶體 DEK）
+export function encryptMaskedSample({
+  maskedText,
+  charCount,
+  capturedAt,
+  pubkeyPem,
+  pubkeyFingerprint,
+}) {
+  if (typeof pubkeyPem !== 'string' || !pubkeyPem.trim()) {
+    throw new Error('MISSING_PUBKEY_PEM_FOR_SAMPLE_ENCRYPTION');
+  }
+  if (typeof pubkeyFingerprint !== 'string' || !pubkeyFingerprint.trim()) {
+    throw new Error('MISSING_PUBKEY_FINGERPRINT_FOR_SAMPLE_ENCRYPTION');
+  }
+
+  const dek = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  try {
+    const plaintextJson = JSON.stringify({
+      maskedText: String(maskedText ?? ''),
+      charCount: Number(charCount ?? 0),
+      capturedAt: String(capturedAt ?? ''),
+    });
+    const cipher = crypto.createCipheriv('aes-256-gcm', dek, iv);
+    const ciphertext = Buffer.concat([cipher.update(plaintextJson, 'utf8'), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+
+    const wrappedDek = crypto.publicEncrypt(
+      {
+        key: pubkeyPem,
+        padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: 'sha256',
+      },
+      dek
+    );
+
+    return {
+      encryptionAlg: RAW_SAMPLE_ENCRYPTION_ALG,
+      pubkeyFingerprint,
+      wrappedDekB64: wrappedDek.toString('base64'),
+      ivB64: iv.toString('base64'),
+      authTagB64: authTag.toString('base64'),
+      ciphertextB64: ciphertext.toString('base64'),
+    };
+  } finally {
+    dek.fill(0);
+  }
 }
 
 function collectAllKeys(obj, keys = new Set()) {
@@ -536,6 +625,9 @@ export function assertSanitizedOutboundCall(kind, payload, runtimeTokens = {}, o
       if (payload.temperature !== 0) {
         throw new SelError('LLM_UNAVAILABLE', '對外分類呼叫必須設定 temperature: 0。');
       }
+      if (payload.text?.format?.strict !== true) {
+        throw new SelError('LLM_UNAVAILABLE', '對外分類呼叫必須設定 strict: true。');
+      }
       // 分類端點嚴禁任何實驗組角色 ID 或角色語氣規則
       for (const charId of EXPERIMENTAL_CHARACTER_IDS) {
         if (serializedLower.includes(charId)) {
@@ -603,22 +695,52 @@ function buildGeneratePayload({
   maskedTurns,
   maskedCurrentInput,
   fixedOfferedMethods = null,
+  unit3Item = null,
+  unit4Item = null,
+  unit4CustomSelfFitRule = null,
 }) {
   const stepKey = String(stepId || 'step').toLowerCase();
   const charId = characterSpec?.id || 'neutral';
   const promptCacheKey = `sel_u${unit}_${stepKey}_${charId}_v1`;
 
-  const methodInstruction = Array.isArray(fixedOfferedMethods) && fixedOfferedMethods.length > 0
-    ? `請只向學生介紹以下三個由系統決定的調適方法，不可增刪或替換：${fixedOfferedMethods
-        .map((m) => `${m.label}（${m.shortDesc}）`)
-        .join('、')}。`
-    : '';
+  const methodInstruction =
+    Array.isArray(fixedOfferedMethods) && fixedOfferedMethods.length > 0
+      ? `請只向學生介紹以下三個由系統決定的調適方法，不可增刪或替換：${fixedOfferedMethods
+          .map((m) => `${m.label}（${m.shortDesc}）`)
+          .join('、')}。`
+      : '';
+
+  const unit3Instruction =
+    unit === 3
+      ? [
+          '【單元 3 規則】嚴禁扮演題目裡的同學，嚴禁以該同學的第一人稱口吻說話，只能引導學生從第三人稱角度思考該同學可能的感受與具體友善做法。',
+          unit3Item?.title ? `目前題目主題：${unit3Item.title}。` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
+  const unit4Instruction =
+    unit === 4
+      ? [
+          '【單元 4 規則】請以具體、尊重的回饋協助學生檢視說法，並讓學生自主選擇改寫一次或不改寫直接完成。',
+          Array.isArray(unit4Item?.rubricPoints) && unit4Item.rubricPoints.length > 0
+            ? `本題回饋重點：${unit4Item.rubricPoints.join('；')}。`
+            : unit4CustomSelfFitRule
+            ? `自訂情境回饋重點：${unit4CustomSelfFitRule}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
 
   const instructions = [
-    '你是一個協助國小六年級學生練習情緒覺察與壓力調適的電腦程式，不是人。',
+    '你是一個協助國小六年級學生練習情緒覺察、壓力調適、同理思考與人際表達的電腦程式，不是人。',
     '嚴禁使用第一人稱感受，嚴禁宣稱與學生交朋友或陪伴關係。',
     characterSpec?.tonePromptRule || '使用簡潔、清楚、客觀、平實的教學提問語氣。',
     methodInstruction,
+    unit3Instruction,
+    unit4Instruction,
   ]
     .filter(Boolean)
     .join('\n');
@@ -637,7 +759,7 @@ function buildGeneratePayload({
   };
 }
 
-function buildClassifyPayload({ unit, task, maskedInput, schema }) {
+function buildClassifyPayload({ unit, task, maskedInput, schema, instructions = null }) {
   const promptCacheKey = `sel_classify_u${unit}_${task}_v1`;
   return {
     model: 'gpt-4.1-mini',
@@ -645,7 +767,9 @@ function buildClassifyPayload({ unit, task, maskedInput, schema }) {
     temperature: 0,
     prompt_cache_key: promptCacheKey,
     instructions:
-      '依據固定研究編碼規準輸出嚴格 JSON 分類結果，不含對話語氣，不回傳原文。',
+      typeof instructions === 'string' && instructions.trim()
+        ? instructions.trim()
+        : '依據固定研究編碼規準輸出嚴格 JSON 分類結果，不含對話語氣，不回傳原文。',
     input: [{ role: 'user', content: maskedInput }],
     text: {
       format: {
@@ -692,7 +816,13 @@ function inferStubStressCategory(maskedText) {
   return 'other';
 }
 
-function buildStubReplyText({ stepId, characterId, fixedOfferedMethods = null }) {
+function buildStubReplyText({
+  stepId,
+  characterId,
+  fixedOfferedMethods = null,
+  unit4Item = null,
+  unit4CustomSelfFitRule = null,
+}) {
   const prefix = CHARACTER_PREFIX_BY_ID[characterId] ?? '';
   const lead = prefix ? `${prefix}` : '';
 
@@ -715,6 +845,19 @@ function buildStubReplyText({ stepId, characterId, fixedOfferedMethods = null })
     }
     case 'U2_CHOOSE_COPING':
       return `${lead}已經記下你這次選定的調適方法了。準備好之後可以按「完成」結束今天的練習。`;
+    case 'U3_GUESS_FEELING_REASON':
+      return `${lead}謝謝你思考這位同學的心情和原因。接下來請想想兩個問題：第一，這位同學還可能有什麼感受？第二，如果你是他，希望別人怎麼做？`;
+    case 'U3_FOLLOWUP_PROMPTS':
+      return `${lead}這次把這位同學可能的不同感受和具體友善做法都整理好了。確認沒問題後，可以按「完成」結束練習。`;
+    case 'U4_FIRST_DRAFT': {
+      const points =
+        Array.isArray(unit4Item?.rubricPoints) && unit4Item.rubricPoints.length > 0
+          ? unit4Item.rubricPoints.join('；')
+          : unit4CustomSelfFitRule || '說出自己的感受、具體的下一步與尊重的語氣';
+      return `${lead}謝謝你寫下這段說法。可以對照這幾個重點看看：${points}。你可以選擇改寫一次，或是不改寫直接完成。`;
+    }
+    case 'U4_AI_FEEDBACK_AND_REWRITE':
+      return `${lead}已記下你這次的練習結果。準備好之後可以按「完成」結束今天的練習。`;
     default:
       return `${lead}謝謝你的輸入，我們接著進行下一個練習步驟。`;
   }
@@ -807,6 +950,9 @@ export class StubProviderAdapter {
     turns = [],
     currentInput = '',
     fixedOfferedMethods = null,
+    unit3Item = null,
+    unit4Item = null,
+    unit4CustomSelfFitRule = null,
     runtimeTokens = {},
   }) {
     const maskedTurns = turns.map((t) => ({
@@ -821,6 +967,9 @@ export class StubProviderAdapter {
       maskedTurns,
       maskedCurrentInput,
       fixedOfferedMethods,
+      unit3Item,
+      unit4Item,
+      unit4CustomSelfFitRule,
     });
     assertSanitizedOutboundCall('generate', payload, runtimeTokens);
     if (this.onOutboundCall) this.onOutboundCall('generate', payload);
@@ -847,6 +996,8 @@ export class StubProviderAdapter {
             stepId,
             characterId: characterSpec?.id || 'neutral',
             fixedOfferedMethods,
+            unit4Item,
+            unit4CustomSelfFitRule,
           }),
         };
       },
@@ -860,11 +1011,12 @@ export class StubProviderAdapter {
     task,
     text,
     schema,
+    instructions = null,
     runtimeTokens = {},
     characterToneRules = [],
   }) {
     const maskedInput = maskSensitiveText(text, runtimeTokens);
-    const payload = buildClassifyPayload({ unit, task, maskedInput, schema });
+    const payload = buildClassifyPayload({ unit, task, maskedInput, schema, instructions });
     assertSanitizedOutboundCall('classify', payload, runtimeTokens, { characterToneRules });
     if (this.onOutboundCall) this.onOutboundCall('classify', payload);
 
@@ -886,6 +1038,34 @@ export class StubProviderAdapter {
           const inferred = inferStubStressCategory(maskedInput);
           return {
             u2_stress_category: STRESS_CATEGORIES.includes(inferred) ? inferred : 'other',
+          };
+        }
+        if (unit === 3 && task === 'empathy_completeness') {
+          if (typeof this.faults.overrideUnit3Classification === 'function') {
+            return this.faults.overrideUnit3Classification({ text: maskedInput });
+          }
+          if (this.faults.overrideUnit3Classification) {
+            return { ...this.faults.overrideUnit3Classification };
+          }
+          return {
+            u3_c_emotion: 1,
+            u3_c_reason: 1,
+            u3_c_alt_emotion: 1,
+            u3_c_helpful_action: 1,
+          };
+        }
+        if (unit === 4 && task === 'interpersonal_quality') {
+          if (typeof this.faults.overrideUnit4Classification === 'function') {
+            return this.faults.overrideUnit4Classification({ text: maskedInput });
+          }
+          if (this.faults.overrideUnit4Classification) {
+            return { ...this.faults.overrideUnit4Classification };
+          }
+          return {
+            u4_q_feeling: 1,
+            u4_q_request: 1,
+            u4_q_respect: 1,
+            u4_q_fit: 1,
           };
         }
         return {};
@@ -965,6 +1145,9 @@ export class OpenAiProviderAdapter {
     turns = [],
     currentInput = '',
     fixedOfferedMethods = null,
+    unit3Item = null,
+    unit4Item = null,
+    unit4CustomSelfFitRule = null,
     runtimeTokens = {},
   }) {
     this.#assertInjectedClient('LLM_UNAVAILABLE');
@@ -980,6 +1163,9 @@ export class OpenAiProviderAdapter {
       maskedTurns,
       maskedCurrentInput,
       fixedOfferedMethods,
+      unit3Item,
+      unit4Item,
+      unit4CustomSelfFitRule,
     });
     assertSanitizedOutboundCall('generate', payload, runtimeTokens);
     if (this.onOutboundCall) this.onOutboundCall('generate', payload);
@@ -1001,12 +1187,13 @@ export class OpenAiProviderAdapter {
     task,
     text,
     schema,
+    instructions = null,
     runtimeTokens = {},
     characterToneRules = [],
   }) {
     this.#assertInjectedClient('LLM_UNAVAILABLE');
     const maskedInput = maskSensitiveText(text, runtimeTokens);
-    const payload = buildClassifyPayload({ unit, task, maskedInput, schema });
+    const payload = buildClassifyPayload({ unit, task, maskedInput, schema, instructions });
     assertSanitizedOutboundCall('classify', payload, runtimeTokens, { characterToneRules });
     if (this.onOutboundCall) this.onOutboundCall('classify', payload);
 

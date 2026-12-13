@@ -44,6 +44,11 @@ test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類
   assert.equal(maskSensitiveText('林老師和王主任與張學長說'), '[老師]和[老師]與[同學]說');
   assert.equal(maskSensitiveText('今天高興又開心，用簡單方法整理心情'), '今天高興又開心，用簡單方法整理心情');
 
+  // M2-Pre 規格 2 §2.3 複姓遮蔽迴歸（修掉 歐陽娜娜→[同學]娜、司馬光→司[同學]）
+  assert.equal(maskSensitiveText('歐陽娜娜跟司馬光吵架'), '[同學]跟[同學]吵架');
+  assert.equal(maskSensitiveText('歐陽老師說上官婉兒和諸葛亮很認真'), '[老師]說[同學]和[同學]很認真');
+  assert.equal(maskSensitiveText('歐陽 娜娜跟司馬 同學一起走'), '[同學]跟[同學]一起走');
+
   // 電話、身分證、研究代號、班級名遮蔽
   const maskedPii = maskSensitiveText('我是 S601-01，手機 0912-345-678，身分證 A123456789，在六年一班', {
     studyCode: 'S601-01',
@@ -91,6 +96,19 @@ test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類
       temperature: 0,
       prompt_cache_key: 'sel_classify_u2_stress_category_v1',
       instructions: '使用 gentle_listener 語氣分類',
+      text: { format: { type: 'json_schema', name: 'sel_u2_stress_category', strict: true, schema: {} } },
+      input: [],
+    })
+  );
+  // 分類端點若 strict !== true 必被防火牆擋下
+  assert.throws(() =>
+    assertSanitizedOutboundCall('classify', {
+      model: 'gpt-4.1-mini',
+      store: false,
+      temperature: 0,
+      prompt_cache_key: 'sel_classify_u3_empathy_completeness_v1',
+      instructions: '固定編碼規準',
+      text: { format: { type: 'json_schema', name: 'sel_u3_empathy_completeness', strict: false, schema: {} } },
       input: [],
     })
   );
@@ -129,6 +147,42 @@ test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類
   await mockAdapter.moderateInput('我跟王小明在○○國小', { studyCode: 'S601-01' });
   assert.deepEqual(Object.keys(mockCalls[0].payload).sort(), ['input', 'model']);
   assert.ok(!mockCalls[0].payload.input.includes('王小明'));
+
+  // 4. 單元 3 禁扮演該同學＋單元 4 道歉回饋保留「有沒有提出補救的行動」對外 Payload 防火牆驗證
+  const fsMod = await import('node:fs');
+  const parsedPack = JSON.parse(fsMod.default.readFileSync('config/sel-content-pack.v1.json', 'utf8'));
+  const neutralSpec = parsedPack.characters.find((c) => c.id === 'neutral');
+  const u3Item = parsedPack.unit3.items.find((it) => it.itemCode === 'U3_01');
+  const u4ApoItem = parsedPack.unit4.items.find((it) => it.itemCode === 'U4_APO_01');
+
+  await mockAdapter.generateReply({
+    unit: 3,
+    stepId: 'U3_GUESS_FEELING_REASON',
+    characterSpec: neutralSpec,
+    currentInput: '他應該很難過',
+    unit3Item: u3Item,
+  });
+  const u3GenCall = mockCalls.find((c) => c.kind === 'resp' && c.payload.prompt_cache_key.startsWith('sel_u3_'));
+  assert.ok(u3GenCall, '應有單元 3 生成呼叫');
+  assert.ok(u3GenCall.payload.instructions.includes('嚴禁扮演題目裡的同學'), '單元 3 系統提示必須嚴禁扮演該同學');
+  assert.ok(!u3GenCall.payload.instructions.includes('character_choice'));
+  assert.ok(!u3GenCall.payload.instructions.includes('neutral_assistant'));
+
+  await mockAdapter.generateReply({
+    unit: 4,
+    stepId: 'U4_FIRST_DRAFT',
+    characterSpec: neutralSpec,
+    currentInput: '對不起，我跑太快撞掉你的作品',
+    unit4Item: u4ApoItem,
+  });
+  const u4GenCall = mockCalls.find((c) => c.kind === 'resp' && c.payload.prompt_cache_key.startsWith('sel_u4_'));
+  assert.ok(u4GenCall, '應有單元 4 生成呼叫');
+  assert.ok(
+    u4GenCall.payload.instructions.includes('有沒有提出補救的行動'),
+    '單元 4 道歉題回饋重點必須保留「有沒有提出補救的行動」'
+  );
+  assert.ok(!u4GenCall.payload.instructions.includes('character_choice'));
+  assert.ok(!u4GenCall.payload.instructions.includes('neutral_assistant'));
 });
 
 test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃描 DB/CSV/logs/stdout/stderr 全為 0 出現（保留 crisis_flags）', async () => {
@@ -230,7 +284,7 @@ test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃�
       cookie: stuCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u2_s1',
+        scenarioId: 'u2_exam',
         clientConfigVersion: me.json.configVersion,
       },
     });
@@ -316,14 +370,14 @@ test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃�
     // 觸發一次錯誤請求（夾帶 CANARY_ERR_777）＋一次 A 級危機（驗證清 RAM 但保留 crisis_flags）
     await req('POST', '/api/sel/sessions', {
       cookie: stuCookie,
-      body: { characterId: 'CANARY_ERR_777', scenarioId: 'u2_s1', clientConfigVersion: me.json.configVersion },
+      body: { characterId: 'CANARY_ERR_777', scenarioId: 'u2_exam', clientConfigVersion: me.json.configVersion },
     });
 
     const create2 = await req('POST', '/api/sel/sessions', {
       cookie: stuCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u2_s1',
+        scenarioId: 'u2_exam',
         clientConfigVersion: me.json.configVersion,
       },
     });

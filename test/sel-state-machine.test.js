@@ -161,7 +161,7 @@ test('AC-FLOW-01 & AC-FLOW-02: 實驗組與對照組完整跑通單元 1（含�
       cookie: expCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: meExp.json.configVersion,
       },
     });
@@ -192,7 +192,7 @@ test('AC-FLOW-01 & AC-FLOW-02: 實驗組與對照組完整跑通單元 1（含�
     const s2 = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
       cookie: expCookie,
       headers: { 'Idempotency-Key': crypto.randomUUID() },
-      body: { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['bf_chest', 'bf_heartbeat'] } },
+      body: { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['B03', 'B01'] } },
     });
     assert.equal(s2.status, 200);
     assert.equal(s2.json.session.currentStep, 'U1_INTENSITY_DIRECTION');
@@ -208,15 +208,15 @@ test('AC-FLOW-01 & AC-FLOW-02: 實驗組與對照組完整跑通單元 1（含�
     assert.equal(s3.json.aiMessage.options.length, 30);
 
     // Step 4: U1_SELECT_EMOTION_WORDS（測獨立詞卡去空白去重、扣已選與庫外）
-    // 已選 E011(生氣), E014(委屈)；自寫：' 生氣 '(已選不重算)、'憤怒'(擴充庫內未選→+1)、'憤怒'(重複去重)、'心酸'(擴充庫內未選→+1)、'怪怪悶悶'(庫外→unmatched +1)、'  '(空白忽略)
+    // 已選 E012(生氣), E017(委屈)；自寫：' 生氣 '(已選不重算)、'憤怒'(擴充庫內未選→+1)、'憤怒'(重複去重)、'心痛'(擴充庫內未選→+1)、'怪怪悶悶'(庫外→unmatched +1)、'  '(空白忽略)
     const s4 = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
       cookie: expCookie,
       headers: { 'Idempotency-Key': crypto.randomUUID() },
       body: {
         stepId: 'U1_SELECT_EMOTION_WORDS',
         payload: {
-          selectedEmotionWordIds: ['E011', 'E014'],
-          selfWrittenCards: [' 生氣 ', '憤怒', '憤怒', '心酸', '怪怪悶悶', '   '],
+          selectedEmotionWordIds: ['E012', 'E017'],
+          selfWrittenCards: [' 生氣 ', '憤怒', '憤怒', '心痛', '怪怪悶悶', '   '],
         },
       },
     });
@@ -234,7 +234,7 @@ test('AC-FLOW-01 & AC-FLOW-02: 實驗組與對照組完整跑通單元 1（含�
     assert.equal(ctx.instance.engine.idempotencyCache.hasSession(sid), false);
 
     const dbRow = ctx.instance.db.getSelSessionById(sid);
-    assert.equal(dbRow.unitMetrics.u1_selected_emotion_words, 'E011;E014');
+    assert.equal(dbRow.unitMetrics.u1_selected_emotion_words, 'E012;E017');
     assert.equal(dbRow.unitMetrics.u1_self_written_emotion_word_count, 2);
     assert.equal(dbRow.unitMetrics.u1_self_written_unmatched_count, 1);
 
@@ -265,7 +265,7 @@ test('AC-FLOW-01 & AC-FLOW-02: 實驗組與對照組完整跑通單元 1（含�
     const ctrlSid = createCtrl.json.session.sessionId;
     for (const step of [
       { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '今天練習時覺得有點緊繃。' } },
-      { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['bf_shoulder'] } },
+      { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['B07'] } },
       { stepId: 'U1_INTENSITY_DIRECTION', payload: { intensity: 3, direction: 'approach' } },
       { stepId: 'U1_SELECT_EMOTION_WORDS', payload: { selectedEmotionWordIds: ['E019'] } },
     ]) {
@@ -320,7 +320,7 @@ test('AC-FLOW-03, AC-FLOW-04 & AC-FLOW-10: 單元 2 零跨次記憶、規則推�
       const cookie = charId === 'neutral' ? ctrlCookie : expCookie;
       const createRes = await ctx.req('POST', '/api/sel/sessions', {
         cookie,
-        body: { characterId: charId, scenarioId: 'u2_s1', clientConfigVersion: configVersion },
+        body: { characterId: charId, scenarioId: 'u2_exam', clientConfigVersion: configVersion },
       });
       assert.equal(createRes.status, 201);
       const sid = createRes.json.session.sessionId;
@@ -363,7 +363,7 @@ test('AC-FLOW-03, AC-FLOW-04 & AC-FLOW-10: 單元 2 零跨次記憶、規則推�
       const badMethod = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
         cookie,
         headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: { stepId: 'U2_CHOOSE_COPING', payload: { chosenCopingMethodId: 'cm_stretch_walk' } },
+        body: { stepId: 'U2_CHOOSE_COPING', payload: { chosenCopingMethodId: 'move_body' } },
       });
       assert.equal(badMethod.status, 422);
       assert.equal(badMethod.json.error.code, 'INVALID_CONTENT_ITEM');
@@ -386,14 +386,14 @@ test('AC-FLOW-03, AC-FLOW-04 & AC-FLOW-10: 單元 2 零跨次記憶、規則推�
     // 所有 7 個角色（neutral + 6 實驗組角色）類別與 3 個推薦方法 100% 相同
     for (const r of results) {
       assert.equal(r.category, 'schoolwork');
-      assert.equal(r.offered, 'cm_chunk_task;cm_plan_next_step;cm_ask_help');
+      assert.equal(r.offered, 'break_task;plan_time;ask_help');
     }
 
     // 測試分類器失敗時記 NA 與 coding_status = 'failed'，不重試、退回 other 預設 3 方法
     ctx.instance.provider.setFaults({ classifyError: true });
     const failCreate = await ctx.req('POST', '/api/sel/sessions', {
       cookie: ctrlCookie,
-      body: { characterId: 'neutral', scenarioId: 'u2_s1', clientConfigVersion: configVersion },
+      body: { characterId: 'neutral', scenarioId: 'u2_exam', clientConfigVersion: configVersion },
     });
     const failSid = failCreate.json.session.sessionId;
     await ctx.req('POST', `/api/sel/sessions/${failSid}/step`, {
@@ -416,7 +416,7 @@ test('AC-FLOW-03, AC-FLOW-04 & AC-FLOW-10: 單元 2 零跨次記憶、規則推�
     const failRow = ctx.instance.db.getSelSessionById(failSid);
     assert.equal(failRow.codingStatus, 'failed');
     assert.equal(failRow.unitMetrics.u2_stress_category, 'NA');
-    assert.equal(failRow.unitMetrics.u2_offered_method_ids, 'cm_deep_breath;cm_short_break;cm_stretch_walk');
+    assert.equal(failRow.unitMetrics.u2_offered_method_ids, 'deep_breathing;move_body;good_rest');
   } finally {
     await ctx.close();
   }
@@ -434,7 +434,7 @@ test('AC-FLOW-09: 去擬人化硬規則（輸出觸犯第一人稱感受時不�
     const me = await ctx.req('GET', '/api/sel/me', { cookie });
     const createRes = await ctx.req('POST', '/api/sel/sessions', {
       cookie,
-      body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: me.json.configVersion },
+      body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: me.json.configVersion },
     });
     const sid = createRes.json.session.sessionId;
 
@@ -466,21 +466,21 @@ test('AC-IDEM-01, AC-RELOAD-01 & AC-CONC-01: 冪等重播、/complete 冪等、�
     // 過舊 clientConfigVersion → 409 CONFIG_VERSION_MISMATCH
     const badVer = await ctx.req('POST', '/api/sel/sessions', {
       cookie,
-      body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: 'old-version' },
+      body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: 'old-version' },
     });
     assert.equal(badVer.status, 409);
     assert.equal(badVer.json.error.code, 'CONFIG_VERSION_MISMATCH');
 
     const createRes = await ctx.req('POST', '/api/sel/sessions', {
       cookie,
-      body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: me.json.configVersion },
+      body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: me.json.configVersion },
     });
     const sid = createRes.json.session.sessionId;
 
     // 重複開新 session → 409 ACTIVE_SESSION_EXISTS
     const dup = await ctx.req('POST', '/api/sel/sessions', {
       cookie,
-      body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: me.json.configVersion },
+      body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: me.json.configVersion },
     });
     assert.equal(dup.status, 409);
     assert.equal(dup.json.error.code, 'ACTIVE_SESSION_EXISTS');
@@ -618,7 +618,7 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     const s1 = (
       await ctx.req('POST', '/api/sel/sessions', {
         cookie,
-        body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: configVersion },
+        body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: configVersion },
       })
     ).json.session.sessionId;
     assert.equal(ctx.instance.engine.turnStore.has(s1), true);
@@ -643,7 +643,7 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     const s2 = (
       await ctx.req('POST', '/api/sel/sessions', {
         cookie,
-        body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: configVersion },
+        body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: configVersion },
       })
     ).json.session.sessionId;
     ctx.advanceTimeMs(10 * 60 * 1000 + 1000);
@@ -656,7 +656,7 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     const s3 = (
       await ctx.req('POST', '/api/sel/sessions', {
         cookie,
-        body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: configVersion },
+        body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: configVersion },
       })
     ).json.session.sessionId;
     ctx.advanceTimeMs(20 * 60 * 1000 + 1000);
@@ -675,12 +675,12 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     const s4 = (
       await ctx.req('POST', '/api/sel/sessions', {
         cookie,
-        body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: configVersion },
+        body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: configVersion },
       })
     ).json.session.sessionId;
     for (const step of [
       { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '事件描述' } },
-      { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['bf_chest'] } },
+      { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['B03'] } },
       { stepId: 'U1_INTENSITY_DIRECTION', payload: { intensity: 2, direction: 'approach' } },
       { stepId: 'U1_SELECT_EMOTION_WORDS', payload: { selectedEmotionWordIds: ['E001'] } },
     ]) {
@@ -701,7 +701,7 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     const s5 = (
       await ctx.req('POST', '/api/sel/sessions', {
         cookie: cookie2,
-        body: { characterId: 'gentle_listener', scenarioId: 'u1_s1', clientConfigVersion: configVersion },
+        body: { characterId: 'gentle_listener', scenarioId: 'u1_school', clientConfigVersion: configVersion },
       })
     ).json.session.sessionId;
     const logoutRes = await ctx.req('POST', '/api/sel/auth/logout', { cookie: cookie2, body: {} });
@@ -709,6 +709,276 @@ test('AC-TIME-01, AC-TIME-02 & AC-TIME-03: 課堂關閉結算、逾時結算與�
     assert.equal(ctx.instance.db.getSelSessionById(s5).status, 'ABANDONED');
     assert.equal(ctx.instance.db.getSelSessionById(s5).endReason, 'abandoned');
     assert.equal(ctx.instance.engine.turnStore.has(s5), false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AC-FLOW-05 & AC-FLOW-06: 單元 3 雙模式完整流程（禁 custom_self、最多 5 詞卡、第 27/36 欄、禁扮演該同學與角色無關分類）', async () => {
+  const ctx = await startTestServer();
+  try {
+    const exp = ctx.seedClassAndStudent({
+      classId: 'class_u3_exp',
+      classCode: '603',
+      mode: 'character_choice',
+      activeUnit: 3,
+      studyCode: 'S603-01',
+      loginCode: 'K7M-9P4-X2Q',
+    });
+    const ctrl = ctx.seedClassAndStudent({
+      classId: 'class_u3_ctrl',
+      classCode: '604',
+      mode: 'neutral_assistant',
+      activeUnit: 3,
+      studyCode: 'S604-01',
+      loginCode: 'N4P-8Q2-W5R',
+    });
+
+    const expCookie = await ctx.loginStudent('603', exp.loginCode);
+    const ctrlCookie = await ctx.loginStudent('604', ctrl.loginCode);
+    const meExp = await ctx.req('GET', '/api/sel/me', { cookie: expCookie });
+    assert.equal(meExp.json.unitConfig.allowCustomSelf, false);
+    assert.equal(meExp.json.unitConfig.scenarios.length, 12);
+    const configVersion = meExp.json.configVersion;
+
+    // 1. 單元 3 嚴禁 custom_self → 422 UNIT3_CUSTOM_SCENARIO_FORBIDDEN
+    const customForbidden = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: expCookie,
+      body: { characterId: 'gentle_listener', scenarioId: 'custom_self', clientConfigVersion: configVersion },
+    });
+    assert.equal(customForbidden.status, 422);
+    assert.equal(customForbidden.json.error.code, 'UNIT3_CUSTOM_SCENARIO_FORBIDDEN');
+
+    // 2. 雙模式跑通完整單元 3
+    for (const [cookie, charId] of [
+      [expCookie, 'gentle_listener'],
+      [ctrlCookie, 'neutral'],
+    ]) {
+      const created = await ctx.req('POST', '/api/sel/sessions', {
+        cookie,
+        body: { characterId: charId, scenarioId: 'U3_01', clientConfigVersion: configVersion },
+      });
+      assert.equal(created.status, 201);
+      const sid = created.json.session.sessionId;
+      assert.equal(created.json.session.currentStep, 'U3_GUESS_FEELING_REASON');
+
+      // 選超過 5 張情緒詞卡 → 422 INVALID_CONTENT_ITEM
+      const tooManyCards = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U3_GUESS_FEELING_REASON',
+          payload: {
+            selectedEmotionWordIds: ['E011', 'E012', 'E016', 'E017', 'E018', 'E019'],
+            reasonText: '因為最後一棒被追過去',
+          },
+        },
+      });
+      assert.equal(tooManyCards.status, 422);
+      assert.equal(tooManyCards.json.error.code, 'INVALID_CONTENT_ITEM');
+
+      // 合法選 2 張詞卡＋寫原因
+      const step1 = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U3_GUESS_FEELING_REASON',
+          payload: {
+            selectedEmotionWordIds: ['E011', 'E016'],
+            reasonText: '因為最後被追過去，班上拿第二名',
+          },
+        },
+      });
+      assert.equal(step1.status, 200);
+      assert.equal(step1.json.session.currentStep, 'U3_FOLLOWUP_PROMPTS');
+
+      // 步驟 2：雙追問
+      const step2 = await ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
+        cookie,
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: {
+          stepId: 'U3_FOLLOWUP_PROMPTS',
+          payload: {
+            followup1Text: '可能也覺得丟臉',
+            followup2Text: '跟他說你已經跑很快了',
+          },
+        },
+      });
+      assert.equal(step2.status, 200);
+      assert.equal(step2.json.session.currentStep, 'U3_READY_TO_FINISH');
+
+      const done = await ctx.req('POST', `/api/sel/sessions/${sid}/complete`, {
+        cookie,
+        body: { action: 'finish' },
+      });
+      assert.equal(done.status, 200);
+      assert.equal(done.json.session.status, 'COMPLETED');
+
+      const row = ctx.instance.db.getSelSessionById(sid);
+      assert.equal(row.unitMetrics.u3_item_code, 'U3_01');
+      assert.equal(row.unitMetrics.u3_guessed_emotion_words, 'E011;E016');
+      assert.equal(row.unitMetrics.u3_guessed_emotion_count, 2);
+      assert.ok(row.unitMetrics.u3_followup_chars > 0);
+      assert.equal(row.unitMetrics.u3_completeness_score, 4);
+      assert.equal(row.codingStatus, 'ok');
+    }
+
+    // 3. 驗證模型若試圖在單元 3 扮演該同學，輸出守衛不重試直接退回 UNIT3_NO_ROLEPLAY_FALLBACK
+    ctx.instance.provider.setFaults({
+      overrideGenerateText: '假裝我是那個同學，我覺得大家都在看我。',
+    });
+    const roleplaySession = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: expCookie,
+      body: { characterId: 'gentle_listener', scenarioId: 'U3_01', clientConfigVersion: configVersion },
+    });
+    const rpSid = roleplaySession.json.session.sessionId;
+    const rpStep = await ctx.req('POST', `/api/sel/sessions/${rpSid}/step`, {
+      cookie: expCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '因為比賽輸了' },
+      },
+    });
+    assert.equal(rpStep.status, 200);
+    assert.equal(rpStep.json.aiMessage.usedSafeFallback, true);
+    assert.ok(rpStep.json.aiMessage.text.includes('不會扮演題目裡的同學'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AC-FLOW-07 & AC-FLOW-08: 單元 4 雙模式（16 題＋custom_self、初稿→回饋→改寫一次與不改寫直接完成留空改寫分）', async () => {
+  const ctx = await startTestServer();
+  try {
+    const exp = ctx.seedClassAndStudent({
+      classId: 'class_u4_exp',
+      classCode: '605',
+      mode: 'character_choice',
+      activeUnit: 4,
+      studyCode: 'S605-01',
+      loginCode: 'K7M-9P4-X2Q',
+    });
+    const ctrl = ctx.seedClassAndStudent({
+      classId: 'class_u4_ctrl',
+      classCode: '606',
+      mode: 'neutral_assistant',
+      activeUnit: 4,
+      studyCode: 'S606-01',
+      loginCode: 'N4P-8Q2-W5R',
+    });
+
+    const expCookie = await ctx.loginStudent('605', exp.loginCode);
+    const ctrlCookie = await ctx.loginStudent('606', ctrl.loginCode);
+    const meExp = await ctx.req('GET', '/api/sel/me', { cookie: expCookie });
+    assert.equal(meExp.json.unitConfig.allowCustomSelf, true);
+    assert.equal(meExp.json.unitConfig.scenarios.length, 16);
+    const configVersion = meExp.json.configVersion;
+
+    // 1. 實驗組：道歉題（U4_APO_01）初稿 → 回饋（含補救行動提示）→ 改寫一次 → 完成
+    const cRewrite = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: expCookie,
+      body: { characterId: 'gentle_listener', scenarioId: 'U4_APO_01', clientConfigVersion: configVersion },
+    });
+    assert.equal(cRewrite.status, 201);
+    const sidRewrite = cRewrite.json.session.sessionId;
+
+    const draft1 = await ctx.req('POST', `/api/sel/sessions/${sidRewrite}/step`, {
+      cookie: expCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U4_FIRST_DRAFT', payload: { text: '對不起，我跑太快撞掉你的作品' } },
+    });
+    assert.equal(draft1.status, 200);
+    assert.equal(draft1.json.session.currentStep, 'U4_AI_FEEDBACK_AND_REWRITE');
+    assert.ok(draft1.json.aiMessage.text.includes('有沒有提出補救的行動'));
+
+    const rewrite1 = await ctx.req('POST', `/api/sel/sessions/${sidRewrite}/step`, {
+      cookie: expCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U4_AI_FEEDBACK_AND_REWRITE',
+        payload: { didRewrite: true, text: '對不起，我跑太快撞掉你的作品，我很抱歉，我可以幫你一起修好嗎？' },
+      },
+    });
+    assert.equal(rewrite1.status, 200);
+    assert.equal(rewrite1.json.session.currentStep, 'U4_READY_TO_FINISH');
+
+    const compRewrite = await ctx.req('POST', `/api/sel/sessions/${sidRewrite}/complete`, {
+      cookie: expCookie,
+      body: { action: 'finish' },
+    });
+    assert.equal(compRewrite.status, 200);
+    const rowRewrite = ctx.instance.db.getSelSessionById(sidRewrite);
+    assert.equal(rowRewrite.completedVoluntarily, true);
+    assert.equal(rowRewrite.unitMetrics.u4_did_rewrite, true);
+    assert.equal(rowRewrite.unitMetrics.u4_first_quality_score, 4);
+    assert.equal(rowRewrite.unitMetrics.u4_rewrite_quality_score, 4);
+    assert.ok(rowRewrite.unitMetrics.u4_rewrite_chars > 0);
+
+    // 2. 對照組：custom_self 初稿 → 不改寫直接按完成（completed_voluntarily = true 且 u4_rewrite_quality_score 留空）
+    const cNoRewrite = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctrlCookie,
+      body: { characterId: 'neutral', scenarioId: 'custom_self', clientConfigVersion: configVersion },
+    });
+    assert.equal(cNoRewrite.status, 201);
+    const sidNoRewrite = cNoRewrite.json.session.sessionId;
+
+    const draftCustom = await ctx.req('POST', `/api/sel/sessions/${sidNoRewrite}/step`, {
+      cookie: ctrlCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U4_FIRST_DRAFT',
+        payload: {
+          customScenarioText: '我跟弟弟一直搶電視遙控器',
+          text: '我覺得我們一直搶電視很不開心，我們輪流看半小時好嗎？',
+        },
+      },
+    });
+    assert.equal(draftCustom.status, 200);
+    assert.equal(draftCustom.json.session.currentStep, 'U4_AI_FEEDBACK_AND_REWRITE');
+
+    // 直接完成（不改寫）
+    const compNoRewrite = await ctx.req('POST', `/api/sel/sessions/${sidNoRewrite}/complete`, {
+      cookie: ctrlCookie,
+      body: { action: 'finish' },
+    });
+    assert.equal(compNoRewrite.status, 200);
+    assert.equal(compNoRewrite.json.session.status, 'COMPLETED');
+    assert.equal(compNoRewrite.json.session.endReason, 'completed');
+
+    const rowNoRewrite = ctx.instance.db.getSelSessionById(sidNoRewrite);
+    assert.equal(rowNoRewrite.completedVoluntarily, true, '不改寫按完成 completed_voluntarily 必為 true');
+    assert.equal(rowNoRewrite.unitMetrics.u4_item_code, 'custom_self');
+    assert.equal(rowNoRewrite.unitMetrics.u4_did_rewrite, false);
+    assert.equal(rowNoRewrite.unitMetrics.u4_rewrite_quality_score, undefined, '不改寫時 u4_rewrite_quality_score 必須留空');
+
+    // 3. 驗證明確傳 didRewrite: false 再按 finish 同樣成立
+    const cNoRewriteStep = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: expCookie,
+      body: { characterId: 'calm_analyst', scenarioId: 'U4_INV_01', clientConfigVersion: configVersion },
+    });
+    const sidNoRewriteStep = cNoRewriteStep.json.session.sessionId;
+    await ctx.req('POST', `/api/sel/sessions/${sidNoRewriteStep}/step`, {
+      cookie: expCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U4_FIRST_DRAFT', payload: { text: '阿翔，下課要不要一起去玩躲避球？' } },
+    });
+    const skipRewrite = await ctx.req('POST', `/api/sel/sessions/${sidNoRewriteStep}/step`, {
+      cookie: expCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U4_AI_FEEDBACK_AND_REWRITE', payload: { didRewrite: false } },
+    });
+    assert.equal(skipRewrite.status, 200);
+    assert.equal(skipRewrite.json.session.currentStep, 'U4_READY_TO_FINISH');
+    const compSkip = await ctx.req('POST', `/api/sel/sessions/${sidNoRewriteStep}/complete`, {
+      cookie: expCookie,
+      body: { action: 'finish' },
+    });
+    assert.equal(compSkip.status, 200);
+    const rowSkip = ctx.instance.db.getSelSessionById(sidNoRewriteStep);
+    assert.equal(rowSkip.completedVoluntarily, true);
+    assert.equal(rowSkip.unitMetrics.u4_did_rewrite, false);
+    assert.equal(rowSkip.unitMetrics.u4_rewrite_quality_score, undefined);
   } finally {
     await ctx.close();
   }

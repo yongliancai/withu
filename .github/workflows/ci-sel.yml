@@ -26,7 +26,7 @@ jobs:
           for f in shared/sel-*.js server/sel-*.js test/sel-*.test.js; do
             node --check "$f"
           done
-      - name: 執行兒童 SEL 自動化測試（Stub + 合成資料）
+      - name: 執行兒童 SEL M2 自動化測試（Stub + 合成資料 + R1–R7 危機回歸 + 10% 抽樣加密）
         env:
           PROVIDER_MODE: stub
           FREE_TEXT_RETENTION: "false"
