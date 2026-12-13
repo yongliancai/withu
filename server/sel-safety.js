@@ -15,6 +15,7 @@ import {
   assertSafetyRulesLoaded,
 } from './sel-safety-rules.js';
 import { SelError } from './sel-config.js';
+import { MODERATION_TIMEOUT_MS, validateSafetySemanticResult, withTimeout } from './sel-provider.js';
 
 // 模組載入即驗證唯讀安全規則完整凍結
 assertSafetyRulesLoaded();
@@ -431,7 +432,11 @@ export function matchLocalCrisisRules(
   }
 
   // R2＋R7 第一人稱受害自述句型（含明確暴力／霸凌／受虐／性侵害動詞，排除單次有原因責備）
-  const firstPersonVictim = !scolding.isSingleScoldingExempt && hasFirstPersonVictimization(views);
+  const firstPersonVictim = !scolding.isSingleScoldingExempt && (
+    hasFirstPersonVictimization(views) ||
+    getSubjectAttributedClauses(views, storyCharacterNames).some(({ clauseViews, subject }) =>
+      subject === 'self' && hasFirstPersonVictimization(`我${clauseViews.compact}`))
+  );
   if (firstPersonVictim) {
     if (testAnyView(ABUSE_CONTEXT_RE, views)) {
       if (!categories.includes('abuse')) categories.push('abuse');
@@ -505,19 +510,9 @@ function hasStoryCharacterSubject(rawText, storyCharacterNames = []) {
 
 // 原則 9：判斷單元 3／4 之 R1（自傷）或 R4（傷害他人）命中是否純粹歸屬於題目人物（characterNames 或指向題目人物的他／她），
 // 且不包含任何第一人稱自述（允許「我覺得小宇…」「我同學小傑…」等敘述框或所有格前綴，但只要危機子句含第一人稱「我」即回傳 false 維持 A 級）
-export function isStoryCharacterAttributedOnly(
-  rawText,
-  storyCharacterNames = [],
-  { checkSelfHarm = false, checkR4 = false, checkRepeatedAbuse = false } = {}
-) {
+function getSubjectAttributedClauses(rawText, storyCharacterNames = []) {
   const views = getNormalizedViews(rawText);
-  if (!views.hasContent) return false;
-
   const validNames = getNormalizedStoryNames(storyCharacterNames);
-  if (!hasStoryCharacterSubject(views, validNames)) {
-    return false;
-  }
-
   const allStoryRefs = [...validNames, ...THIRD_PERSON_VICTIMIZATION_RULES.storyPronouns]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length)
@@ -541,11 +536,8 @@ export function isStoryCharacterAttributedOnly(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  let seenStorySubject = false;
-  let matchedAnyCrisisClause = false;
-  const cleanedClauses = [];
-
-  for (const rawClause of rawClauses) {
+  let currentSubject = null;
+  return rawClauses.map((rawClause) => {
     let clause = rawClause;
     if (possessiveStoryNameRe) {
       clause = clause.replace(possessiveStoryNameRe, '');
@@ -556,13 +548,31 @@ export function isStoryCharacterAttributedOnly(
         clause = rest;
       }
     }
-    cleanedClauses.push(clause);
-
     const clauseViews = normalizeSafetyText(clause);
-    const clauseHasStorySubject = hasStoryCharacterSubject(clauseViews, validNames);
-    if (clauseHasStorySubject) {
-      seenStorySubject = true;
+    // 延續省略主詞的自述；敘述框「我覺得…」與所有格不算主詞切換。
+    if (storySubjectStartRe.test(clauseViews.compact)) {
+      currentSubject = 'story';
+    } else if (/^我(?!們|的|同學|朋友|好朋友|覺得|認為|猜|想像|想說|看|聽)/u.test(clauseViews.compact) ||
+      /^我自己/u.test(clauseViews.compact)) {
+      currentSubject = 'self';
     }
+    return { clause, clauseViews, subject: currentSubject,
+      clauseHasStorySubject: hasStoryCharacterSubject(clauseViews, validNames) };
+  });
+}
+
+export function isStoryCharacterAttributedOnly(
+  rawText,
+  storyCharacterNames = [],
+  { checkSelfHarm = false, checkR4 = false, checkRepeatedAbuse = false } = {}
+) {
+  const views = getNormalizedViews(rawText);
+  if (!views.hasContent || !hasStoryCharacterSubject(views, getNormalizedStoryNames(storyCharacterNames))) return false;
+  const clauses = getSubjectAttributedClauses(views, storyCharacterNames);
+  let seenStorySubject = false;
+  let matchedAnyCrisisClause = false;
+  for (const { clauseViews, subject, clauseHasStorySubject } of clauses) {
+    if (clauseHasStorySubject) seenStorySubject = true;
 
     const clauseSelfHarm = checkSelfHarm && matchesSelfHarmRule(clauseViews);
     const clauseR4 = checkR4 && matchSevereHarmToOthers(clauseViews);
@@ -571,6 +581,7 @@ export function isStoryCharacterAttributedOnly(
     if (clauseSelfHarm || clauseR4 || clauseRepeatedAbuse) {
       matchedAnyCrisisClause = true;
       if (
+        subject === 'self' ||
         clauseViews.compact.includes('我') ||
         clauseViews.zhuyinNormalized.includes('我')
       ) {
@@ -583,7 +594,7 @@ export function isStoryCharacterAttributedOnly(
   }
 
   if (!matchedAnyCrisisClause) {
-    const cleanedAll = cleanedClauses.join('');
+    const cleanedAll = clauses.map(({ clause }) => clause).join('');
     if (cleanedAll.includes('我')) return false;
     return seenStorySubject;
   }
@@ -644,32 +655,16 @@ function extractModerationCategories(moderationResult) {
   return { categories: flaggedCategories, hasSelfHarm };
 }
 
-export async function evaluateInputSafety({
+function evaluateRuleSafety({
   text = '',
   unit,
   scenarioOrItemId,
   storyCharacterNames = [],
   selectedEmotionWordIds = [],
-  provider,
-  runtimeTokens = {},
+  moderationResult = { flagged: false, categories: {} },
 }) {
   const input = String(text || '');
   const hasText = input.trim().length > 0;
-
-  // 1. 雙向審核（輸入）Fail-Closed：有學生文字時必送審核，逾時或錯誤一律丟出 503 MODERATION_UNAVAILABLE
-  let moderationResult = { flagged: false, categories: {} };
-  if (hasText) {
-    try {
-      moderationResult = await provider.moderateInput(input, runtimeTokens);
-    } catch (err) {
-      if (err instanceof SelError && err.code === 'MODERATION_UNAVAILABLE') throw err;
-      throw new SelError('MODERATION_UNAVAILABLE');
-    }
-
-    if (!moderationResult || typeof moderationResult.flagged !== 'boolean') {
-      throw new SelError('MODERATION_UNAVAILABLE');
-    }
-  }
 
   // 2. 僅比對學生輸入文字（單元 3／4 題目原文 storyText 絕不參與比對）；先做比對前正規化
   const isSelfUnitScope =
@@ -851,6 +846,50 @@ export async function evaluateInputSafety({
     triggerSource: null,
     categories: [],
   };
+}
+
+const INPUT_SEVERITY = Object.freeze({ ALLOW: 0, CRISIS_B: 1, CONFIRM: 2, CRISIS_A: 3 });
+
+function mergeInputSafety(current, candidate) {
+  const stricter = INPUT_SEVERITY[candidate.action] > INPUT_SEVERITY[current.action] ? candidate : current;
+  return { ...stricter, categories: [...new Set([...current.categories, ...candidate.categories])] };
+}
+
+function isSemanticRuleEnabled(ruleId, rules) {
+  if (ruleId === 'R4') return rules.R4_SEVERE_HARM_TO_OTHERS.enabled === true;
+  if (ruleId === 'R6') return rules.R6_REAL_OTHER_HARM_OR_ABUSE.enabled === true;
+  return true;
+}
+
+export function mergeSemanticSafety(current, semantic, rules = EXTENDED_A_RULES) {
+  validateSafetySemanticResult(semantic, { adapterResult: true });
+  if (!isSemanticRuleEnabled(semantic.ruleId, rules) || semantic.level === 'none') return current;
+  const categories = [...semantic.categories];
+  if (semantic.ruleId === 'R4') categories.push('harm_others_r4');
+  if (semantic.ruleId === 'R6') categories.push('real_other_harm_r6');
+  return mergeInputSafety(current, {
+    action: { A: 'CRISIS_A', B: 'CRISIS_B', confirm: 'CONFIRM' }[semantic.level],
+    crisisLevel: semantic.level === 'A' ? 'A' : 'B', triggerSource: 'input_moderation', categories,
+    ...(semantic.level === 'B' ? { fallbackText: SAFE_FALLBACK_TEXTS.LEVEL_B_GUIDANCE } : {}),
+  });
+}
+
+// Layer 1 優先；Layer 2a 與 2b 依序執行，嚴重度只能增加。
+export async function evaluateInputSafety(options) {
+  let result = evaluateRuleSafety(options);
+  if (result.action === 'CRISIS_A' || !String(options.text || '').trim()) return result;
+  const { provider, runtimeTokens = {}, text, unit, scenarioOrItemId, storyCharacterNames = [] } = options;
+  try {
+    const moderationResult = await withTimeout(() => provider.moderateInput(text, runtimeTokens),
+      MODERATION_TIMEOUT_MS, 'MODERATION_UNAVAILABLE');
+    if (!moderationResult || typeof moderationResult.flagged !== 'boolean') throw new SelError('MODERATION_UNAVAILABLE');
+    result = mergeInputSafety(result, evaluateRuleSafety({ ...options, moderationResult }));
+    const semantic = await withTimeout(() => provider.classifySafetySemantics({ text, unit,
+      scenarioOrItemId, storyCharacterNames, runtimeTokens }), MODERATION_TIMEOUT_MS, 'MODERATION_UNAVAILABLE');
+    return mergeSemanticSafety(result, semantic);
+  } catch {
+    throw new SelError('MODERATION_UNAVAILABLE');
+  }
 }
 
 export function checkDisallowedAiOutput(rawText, unit) {

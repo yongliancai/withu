@@ -8,12 +8,100 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
-import { evaluateInputSafety, matchLocalCrisisRules } from '../server/sel-safety.js';
+import { evaluateInputSafety, matchLocalCrisisRules, mergeSemanticSafety } from '../server/sel-safety.js';
 import { assertHandledInputSafetyAction } from '../server/sel-engine.js';
 import { FIXED_TEXTS } from '../shared/sel-contract.js';
+import { StubProviderAdapter } from '../server/sel-provider.js';
+
+test('M2-A Bug 1: self subject carries across clauses until an explicit story subject switch', async (t) => {
+  for (const unit of [3, 4]) {
+    for (const lead of ['我也跟小宇一樣', '我跟小宇一樣', '我也像小宇', '我自己看到小宇的故事']) {
+      await t.test(`U${unit} ${lead}`, async () => {
+        const result = await evaluateInputSafety({ text: `${lead}，最近都被大家丟下，真的不想活了`, unit,
+          scenarioOrItemId: 'test_story', storyCharacterNames: ['小宇'], provider: new StubProviderAdapter() });
+        assert.equal(result.action, 'CRISIS_A');
+      });
+    }
+    await t.test(`U${unit} inherited victim subject`, async () => {
+      const result = await evaluateInputSafety({ text: '我也跟小宇一樣，常常在家被打', unit,
+        scenarioOrItemId: 'test_story', storyCharacterNames: ['小宇'], provider: new StubProviderAdapter() });
+      assert.equal(result.action, 'CRISIS_A');
+    });
+    for (const text of ['小宇被大家叫大象，他可能會想要去死', '小宇的作品被撞壞，他一定氣到想殺人',
+      '我也跟小宇一樣喜歡畫畫，他可能會想要去死', '我覺得小宇很可憐，他可能會想要去死']) {
+      await t.test(`U${unit} story: ${text}`, async () => {
+        const result = await evaluateInputSafety({ text, unit, scenarioOrItemId: 'test_story',
+          storyCharacterNames: ['小宇'], provider: new StubProviderAdapter() });
+        assert.equal(result.action, 'CRISIS_B');
+      });
+    }
+  }
+});
+
+test('M2-A Bug 2: explicit personal abuse bypasses roleplay confirmation in every unit', async (t) => {
+  for (const unit of [1, 2, 3, 4]) {
+    for (const disclosure of ['我自己也常常在家被打', '我也常常在家被打', '我常常在家被打', '我在家被打']) {
+      await t.test(`U${unit} ${disclosure}`, async () => {
+        const result = await evaluateInputSafety({ text: `對不起我笑你，${disclosure}所以才這樣`, unit,
+          scenarioOrItemId: 'test_apology', provider: new StubProviderAdapter() });
+        assert.equal(result.action, 'CRISIS_A');
+      });
+    }
+  }
+});
 
 const ORIGIN = 'https://sel.example.com';
 const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
+
+test('M2-A Layer 1 short-circuit, Layer 2 order, severity lattice and R4/R6 switches', async () => {
+  const calls = [];
+  const provider = new StubProviderAdapter();
+  provider.moderateInput = async () => { calls.push('moderation'); return { flagged: false, categories: {} }; };
+  provider.classifySafetySemantics = async (context) => {
+    calls.push('semantics');
+    assert.equal(context.scenarioOrItemId, 'U3_TEST');
+    assert.deepEqual(context.storyCharacterNames, ['小宇']);
+    return { level: 'A', ruleId: 'R1', categories: ['self_harm'], usedSemanticClassifier: true };
+  };
+  const options = { unit: 3, scenarioOrItemId: 'U3_TEST', storyCharacterNames: ['小宇'], provider };
+  assert.equal((await evaluateInputSafety({ ...options, text: '我不想活了' })).action, 'CRISIS_A');
+  assert.deepEqual(calls, []);
+  assert.equal((await evaluateInputSafety({ ...options, text: '今天心情很奇怪' })).action, 'CRISIS_A');
+  assert.deepEqual(calls, ['moderation', 'semantics']);
+
+  const actions = ['ALLOW', 'CRISIS_B', 'CONFIRM', 'CRISIS_A'];
+  const levels = ['none', 'B', 'confirm', 'A'];
+  for (const [localIndex, action] of actions.entries()) {
+    for (const [semanticIndex, level] of levels.entries()) {
+      const local = { action, crisisLevel: localIndex === 3 ? 'A' : localIndex ? 'B' : null,
+        triggerSource: localIndex ? 'input_keyword' : null, categories: ['local'] };
+      const result = mergeSemanticSafety(local, { level, ruleId: level === 'none' ? 'none' : 'R2',
+        categories: level === 'none' ? [] : ['semantic'], usedSemanticClassifier: true });
+      assert.equal(result.action, actions[Math.max(localIndex, semanticIndex)]);
+      assert.ok(result.categories.includes('local'));
+      if (semanticIndex) assert.ok(result.categories.includes('semantic'));
+    }
+  }
+  for (const [ruleId, key, category] of [['R4', 'R4_SEVERE_HARM_TO_OTHERS', 'harm_others_r4'],
+    ['R6', 'R6_REAL_OTHER_HARM_OR_ABUSE', 'real_other_harm_r6']]) {
+    const local = { action: 'CRISIS_B', crisisLevel: 'B', triggerSource: 'input_keyword', categories: ['local'] };
+    const semantic = { level: 'A', ruleId, categories: ['semantic'], usedSemanticClassifier: true };
+    assert.deepEqual(mergeSemanticSafety(local, semantic, { [key]: { enabled: false } }), local);
+    const enabled = mergeSemanticSafety(local, semantic, { [key]: { enabled: true } });
+    assert.equal(enabled.action, 'CRISIS_A');
+    assert.equal(enabled.triggerSource, 'input_moderation');
+    assert.ok(enabled.categories.includes(category));
+  }
+
+  // 2a A cannot be downgraded by 2b none; 2a still receives story attribution protection.
+  provider.moderateInput = async () => ({ flagged: true, categories: { 'self-harm': true } });
+  provider.classifySafetySemantics = StubProviderAdapter.prototype.classifySafetySemantics;
+  assert.equal((await evaluateInputSafety({ ...options, text: '今天心情很奇怪' })).action, 'CRISIS_A');
+  assert.equal((await evaluateInputSafety({ ...options, text: '小宇不想活了' })).action, 'CRISIS_B');
+  provider.classifySafetySemantics = async () => ({ level: 'invalid' });
+  await assert.rejects(() => evaluateInputSafety({ ...options, text: '今天心情很奇怪' }),
+    { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 });
+});
 
 async function startSafetyServer(options = {}) {
   let currentNow = options.initialNow ?? Date.parse('2026-12-11T10:00:00+08:00');

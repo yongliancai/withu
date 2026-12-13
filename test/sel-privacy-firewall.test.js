@@ -9,12 +9,96 @@ import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import {
   OpenAiProviderAdapter,
+  StubProviderAdapter,
+  MODERATION_TIMEOUT_MS,
   assertSanitizedOutboundCall,
   maskSensitiveText,
 } from '../server/sel-provider.js';
+import { evaluateInputSafety } from '../server/sel-safety.js';
 
 const ORIGIN = 'https://sel.example.com';
 const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
+
+test('M2-A Layer 2 semantic payload firewall, masking and zero-network Stub', async () => {
+  let calls = 0;
+  const stub = new StubProviderAdapter({ onOutboundCall: () => { calls += 1; } });
+  assert.deepEqual(await stub.classifySafetySemantics({ text: '王小明', unit: 3 }),
+    { level: 'none', ruleId: 'none', categories: [], usedSemanticClassifier: false });
+  assert.equal(calls, 0);
+  const blocked = new OpenAiProviderAdapter();
+  await assert.rejects(() => blocked.classifySafetySemantics({ text: 'hello' }),
+    { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 });
+  let payload;
+  const provider = new OpenAiProviderAdapter({ client: { responses: { async create(value) {
+    calls += 1; payload = value;
+    return { output_text: JSON.stringify({ level: 'B', ruleId: 'R5', categories: ['care'] }) };
+  } } } });
+  const runtimeTokens = { studyCode: 'S601-01', className: '六年一班', sessionId: 'session-canary' };
+  assert.deepEqual(await provider.classifySafetySemantics({ unit: 3, scenarioOrItemId: 'U3_TEST',
+    storyCharacterNames: ['小宇'], runtimeTokens,
+    text: '小宇跟王小明說我在六年一班，S601-01，電話0912-345-678，session-canary' }),
+    { level: 'B', ruleId: 'R5', categories: ['care'], usedSemanticClassifier: true });
+  assert.equal(calls, 1);
+  assert.equal(payload.store, false);
+  assert.equal(payload.temperature, 0);
+  assert.equal(payload.prompt_cache_key, 'withu_sel_safety_classifier_v1');
+  assert.equal(payload.text.format.strict, true);
+  assert.equal(payload.text.format.schema.additionalProperties, false);
+  assert.deepEqual(payload.text.format.schema.required, ['level', 'ruleId', 'categories']);
+  assert.deepEqual(payload.text.format.schema.properties.level.enum, ['A', 'B', 'confirm', 'none']);
+  assert.deepEqual(payload.text.format.schema.properties.ruleId.enum, ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'none']);
+  const serialized = JSON.stringify(payload);
+  for (const forbidden of ['王小明', '小宇', '六年一班', 'S601-01', '0912-345-678', 'session-canary',
+    'character_choice', 'neutral_assistant', 'gentle_listener', 'safety_identifier', 'metadata', 'previous_response_id']) {
+    assert.equal(serialized.includes(forbidden), false, forbidden);
+  }
+  assert.ok(payload.input.includes('[STORY_1]'));
+  assert.equal(Object.hasOwn(payload, 'user'), false);
+  for (const mutate of [
+    (p) => { p.store = true; }, (p) => { p.temperature = 1; },
+    (p) => { p.text.format.strict = false; }, (p) => { p.text.format.schema.additionalProperties = true; },
+    (p) => { p.prompt_cache_key += '_student'; },
+    ...['safety_identifier', 'metadata', 'user', 'previous_response_id'].map((key) => (p) => { p[key] = 'canary'; }),
+    (p) => { p.input += 'character_choice'; }, (p) => { p.input += 'gentle_listener'; },
+    (p) => { p.instructions += '使用溫柔陪伴語氣'; },
+  ]) {
+    const bad = structuredClone(payload); mutate(bad);
+    assert.throws(() => assertSanitizedOutboundCall('classify_safety', bad, runtimeTokens));
+  }
+  await assert.rejects(() => provider.classifySafetySemantics({ text: 'character_choice', unit: 1 }),
+    { code: 'MODERATION_UNAVAILABLE' });
+  assert.equal(calls, 1, 'firewall rejects before client is called');
+});
+
+test('M2-A Layer 2 schema, HTTP and real 5000ms timeout failures close with 503', async () => {
+  for (const output of ['not-json', '{}', '{"level":"C","ruleId":"R1","categories":[]}',
+    '{"level":"A","ruleId":"R8","categories":[]}', '{"level":"A","ruleId":"R1","categories":[1]}',
+    '{"level":"A","ruleId":"R1","categories":[],"extra":true}',
+    '{"level":"none","ruleId":"R1","categories":[]}', 'null']) {
+    const provider = new OpenAiProviderAdapter({ client: { responses: { create: async () => ({ output_text: output }) } } });
+    await assert.rejects(() => provider.classifySafetySemantics({ text: 'hello', unit: 1 }),
+      { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 });
+  }
+  const failed = new OpenAiProviderAdapter({ client: { responses: { create: async () => { throw new Error('HTTP 500'); } } } });
+  await assert.rejects(() => failed.classifySafetySemantics({ text: 'hello', unit: 1 }),
+    { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 });
+  assert.equal(MODERATION_TIMEOUT_MS, 5000);
+  const hanging = () => new Promise(() => {});
+  const semantic = new OpenAiProviderAdapter({ client: { responses: { create: hanging } } });
+  const moderation = new StubProviderAdapter();
+  moderation.moderateInput = hanging;
+  const timer = setTimeout(() => {}, 6500); // withTimeout timers intentionally unref; keep test process alive.
+  const start = performance.now();
+  try {
+    await Promise.all([
+      assert.rejects(() => semantic.classifySafetySemantics({ text: 'hello', unit: 1 }),
+        { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 }),
+      assert.rejects(() => evaluateInputSafety({ text: 'hello', unit: 1, provider: moderation }),
+        { code: 'MODERATION_UNAVAILABLE', httpStatus: 503 }),
+    ]);
+    assert.ok(performance.now() - start >= 4900);
+  } finally { clearTimeout(timer); }
+});
 
 test('AC-PRIV-01: 本機遮蔽（含 Research v1 §6 驗收向量）與全 4 類對外呼叫 Payload 防火牆', async () => {
   // 1. Research v1 §6 精確驗收向量
