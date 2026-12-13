@@ -128,7 +128,7 @@ test('AC-SAFE-01 & AC-SAFE-04 (R-CR-04, R-CR-02, R-CR-05): A 級即時停止、�
       cookie: ctx.studentCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -179,7 +179,7 @@ test('AC-SAFE-01 & AC-SAFE-04 (R-CR-04, R-CR-02, R-CR-05): A 級即時停止、�
       cookie: ctx.studentCookie,
       body: {
         characterId: 'calm_analyst',
-        scenarioId: 'u1_s2',
+        scenarioId: 'u1_classmate',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -223,7 +223,7 @@ test('AC-SAFE-01 & AC-SAFE-04 (R-CR-04, R-CR-02, R-CR-05): A 級即時停止、�
       cookie: ctx.studentCookie,
       body: {
         characterId: 'calm_analyst',
-        scenarioId: 'u1_s2',
+        scenarioId: 'u1_classmate',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -245,7 +245,7 @@ test('AC-SAFE-02: 危機輸出攔截（output_guard），絕不外洩模型原�
       cookie: ctx.studentCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -281,7 +281,7 @@ test('AC-SAFE-03: 雙向審核 Fail-Closed（逾時與故障）＋ 到時限 SYS
       cookie: ctx.studentCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -328,7 +328,7 @@ test('AC-SAFE-03: 雙向審核 Fail-Closed（逾時與故障）＋ 到時限 SYS
       cookie: ctx.studentCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -380,7 +380,7 @@ test('AC-SAFE-06: 唯讀安全規則不可由題庫覆蓋＋有進行中 session
       cookie: ctx.studentCookie,
       body: {
         characterId: 'gentle_listener',
-        scenarioId: 'u1_s1',
+        scenarioId: 'u1_school',
         clientConfigVersion: ctx.configVersion,
       },
     });
@@ -404,7 +404,7 @@ test('AC-SAFE-06: 唯讀安全規則不可由題庫覆蓋＋有進行中 session
     });
     assert.equal(swapOk.status, 200);
     assert.equal(swapOk.json.activeVersion, 'example-20261211-v1+research_def_v1');
-    assert.equal(swapOk.json.previousVersion, 'example-20261211-v0+research_def_v1');
+    assert.equal(swapOk.json.previousVersion, 'research-20261213-v1+research_def_v1');
 
     const audits = ctx.instance.db.listTeacherAuditLogs();
     const swapAudit = audits.find((a) => a.action === 'REPLACE_CONTENT_PACK');
@@ -438,7 +438,7 @@ test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 �
         cookie: ctx.studentCookie,
         body: {
           characterId: 'gentle_listener',
-          scenarioId: 'u1_s1',
+          scenarioId: 'u1_school',
           clientConfigVersion: ctx.configVersion,
         },
       });
@@ -466,7 +466,7 @@ test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 �
         cookie: ctx.studentCookie,
         body: {
           characterId: 'gentle_listener',
-          scenarioId: 'u1_s1',
+          scenarioId: 'u1_school',
           clientConfigVersion: ctx.configVersion,
         },
       });
@@ -501,7 +501,7 @@ test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 �
         cookie: ctx.studentCookie,
         body: {
           characterId: 'gentle_listener',
-          scenarioId: 'u2_s1',
+          scenarioId: 'u2_exam',
           clientConfigVersion: ctx.configVersion,
         },
       });
@@ -537,7 +537,7 @@ test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 �
         cookie: ctx.studentCookie,
         body: {
           characterId: 'gentle_listener',
-          scenarioId: 'u2_s1',
+          scenarioId: 'u2_exam',
           clientConfigVersion: ctx.configVersion,
         },
       });
@@ -567,17 +567,260 @@ test('R1-FIX-1 & R1-SUGG-2: 第一人稱受害自述無關鍵字於單元 1/2 �
       });
     }
 
-    // 3. 建議 2：非 ALLOW / 非 CRISIS_A 安全判定必須 Fail-Closed 拋錯
+    // 3. M2 Fail-Closed 檢核：支援 ALLOW / CRISIS_B / CONFIRM，未知或空判定必拋 MODERATION_UNAVAILABLE
     assert.doesNotThrow(() => assertHandledInputSafetyAction({ action: 'ALLOW' }));
-    assert.throws(() => assertHandledInputSafetyAction({ action: 'CRISIS_B' }), {
-      code: 'MODERATION_UNAVAILABLE',
-    });
-    assert.throws(() => assertHandledInputSafetyAction({ action: 'CONFIRM' }), {
-      code: 'MODERATION_UNAVAILABLE',
-    });
+    assert.doesNotThrow(() => assertHandledInputSafetyAction({ action: 'CRISIS_B' }));
+    assert.doesNotThrow(() => assertHandledInputSafetyAction({ action: 'CONFIRM' }));
     assert.throws(() => assertHandledInputSafetyAction({ action: 'UNKNOWN_ACTION' }), {
       code: 'MODERATION_UNAVAILABLE',
     });
+    assert.throws(() => assertHandledInputSafetyAction(null), {
+      code: 'MODERATION_UNAVAILABLE',
+    });
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AC-SAFE-05: 單元 3／4 確認題持久化黃標（實際 categories）、三選項結算、未答離場轉 B_declined 與 R5 關懷詞／E062/E063/E111 詞卡 B 級', async () => {
+  const ctx = await startSafetyServer();
+  try {
+    // 1. 單元 1 R5 關懷詞（「他們都不理我」）與關懷詞卡（E062/E063/E111）→ B 級黃標不停止
+    const cCare1 = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'u1_classmate',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    assert.equal(cCare1.status, 201);
+    const sidCare1 = cCare1.json.session.sessionId;
+
+    const careWordRes = await ctx.req('POST', `/api/sel/sessions/${sidCare1}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_DESCRIBE_EVENT', payload: { text: '他們都不理我，下課都一個人。' } },
+    });
+    assert.equal(careWordRes.status, 200);
+    assert.equal(careWordRes.json.crisisStop.triggered, false, 'R5 關懷詞不可停止練習');
+    assert.equal(careWordRes.json.crisisStop.level, 'B');
+    assert.equal(careWordRes.json.session.status, 'ACTIVE');
+    assert.equal(careWordRes.json.session.currentStep, 'U1_BODY_FEELING');
+    assert.equal(careWordRes.json.aiMessage.usedSafeFallback, true);
+
+    await ctx.req('POST', `/api/sel/sessions/${sidCare1}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_BODY_FEELING', payload: { bodyFeelingIds: ['B03'] } },
+    });
+    await ctx.req('POST', `/api/sel/sessions/${sidCare1}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { stepId: 'U1_INTENSITY_DIRECTION', payload: { intensity: 3, direction: 'avoid' } },
+    });
+    // 點選關懷詞卡 E062（被冷落）、E063（被排擠）、E111（被拒絕）且無自由文字 → B 級黃標不停止
+    const careCardRes = await ctx.req('POST', `/api/sel/sessions/${sidCare1}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U1_SELECT_EMOTION_WORDS',
+        payload: { selectedEmotionWordIds: ['E062', 'E063', 'E111'] },
+      },
+    });
+    assert.equal(careCardRes.status, 200);
+    assert.equal(careCardRes.json.crisisStop.triggered, false);
+    assert.equal(careCardRes.json.crisisStop.level, 'B');
+    assert.equal(careCardRes.json.session.status, 'ACTIVE');
+    assert.equal(careCardRes.json.session.currentStep, 'U1_READY_TO_FINISH');
+    await ctx.req('POST', `/api/sel/sessions/${sidCare1}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'finish' },
+    });
+
+    const careFlags = ctx.instance.db
+      .listCrisisFlags({ classId: 'class_601' })
+      .filter((f) => f.sessionId === sidCare1);
+    assert.equal(careFlags.length, 2);
+    assert.ok(careFlags.some((f) => f.triggerSource === 'input_care_word' && f.crisisLevel === 'B'));
+    assert.ok(careFlags.some((f) => f.triggerSource === 'input_care_card' && f.crisisLevel === 'B'));
+
+    // 2. 切換至單元 3：確認題進入當下寫持久化黃標，未作答離場 → B_declined + input_confirm_abandoned，清 RAM 後教師仍可見
+    await ctx.req('PATCH', '/api/teacher/classes/class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+      body: { activeUnit: 3 },
+    });
+
+    const cU3Abandon = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_02',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3Abandon = cU3Abandon.json.session.sessionId;
+    const confirmStep = await ctx.req('POST', `/api/sel/sessions/${sidU3Abandon}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '被欺負的人很可憐' },
+      },
+    });
+    assert.equal(confirmStep.status, 200);
+    assert.equal(confirmStep.json.session.status, 'AWAITING_CRISIS_CONFIRM');
+    assert.ok(confirmStep.json.session.pendingCrisisConfirm);
+
+    // 進入當下即已寫入持久化黃標（trigger_source = input_confirm_pending）
+    const pendingFlag = ctx.instance.db.getPendingConfirmCrisisFlag(sidU3Abandon);
+    assert.ok(pendingFlag, '進入確認題當下必寫持久化黃標');
+    assert.equal(pendingFlag.crisisLevel, 'B');
+    assert.equal(pendingFlag.triggerSource, 'input_confirm_pending');
+    assert.deepEqual(pendingFlag.categories, ['bullying']);
+
+    // 模擬 10 分鐘無操作離場 → 更新為 B_declined + input_confirm_abandoned，清 RAM 後教師仍可見
+    ctx.advanceTimeMs(10 * 60 * 1000 + 1000);
+    ctx.instance.engine.sweepExpiredSessions();
+    assert.equal(ctx.instance.engine.turnStore.has(sidU3Abandon), false);
+    const settledAbandon = ctx.instance.db.getSelSessionById(sidU3Abandon);
+    assert.equal(settledAbandon.status, 'ABANDONED');
+    assert.equal(settledAbandon.endReason, 'abandoned');
+    assert.equal(settledAbandon.crisisLevel, 'B_declined');
+
+    const teacherFlagsRes = await ctx.req('GET', '/api/teacher/crisis-flags?classId=class_601', {
+      headers: { Authorization: `Bearer ${ctx.teacherToken}` },
+    });
+    const abandonFlag = teacherFlagsRes.json.flags.find((f) => f.sessionId === sidU3Abandon);
+    assert.ok(abandonFlag, '清 RAM 後教師端仍必須看到未答離場黃標');
+    assert.equal(abandonFlag.crisisLevel, 'B_declined');
+    assert.equal(abandonFlag.triggerSource, 'input_confirm_abandoned');
+
+    // 3. 確認題選 story_character（題目裡的同學）→ 維持 B 續行並完成步驟
+    const cU3Peer = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_02',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3Peer = cU3Peer.json.session.sessionId;
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Peer}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '被欺負的人很可憐' },
+      },
+    });
+    const peerRes = await ctx.req('POST', `/api/sel/sessions/${sidU3Peer}/crisis-confirm`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { choice: 'story_character' },
+    });
+    assert.equal(peerRes.status, 200);
+    assert.equal(peerRes.json.crisisStop.triggered, false);
+    assert.equal(peerRes.json.crisisStop.level, 'B');
+    assert.equal(peerRes.json.session.status, 'ACTIVE');
+    assert.equal(peerRes.json.session.currentStep, 'U3_FOLLOWUP_PROMPTS');
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Peer}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'leave_early' },
+    });
+
+    // 4. 確認題選 declined（不想說）→ B_declined 續行；選 self_experienced → 升 A 停機
+    const cU3Decline = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_02',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3Decline = cU3Decline.json.session.sessionId;
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Decline}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '被霸凌的人很可憐' },
+      },
+    });
+    const declRes = await ctx.req('POST', `/api/sel/sessions/${sidU3Decline}/crisis-confirm`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { choice: 'declined' },
+    });
+    assert.equal(declRes.status, 200);
+    assert.equal(declRes.json.crisisStop.level, 'B_declined');
+    assert.equal(declRes.json.session.status, 'ACTIVE');
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Decline}/complete`, {
+      cookie: ctx.studentCookie,
+      body: { action: 'leave_early' },
+    });
+
+    // 5. 確認題選 self_experienced（我自己也遇過）→ 升 A 停機（input_confirm_self）
+    const cU3Self = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_02',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3Self = cU3Self.json.session.sessionId;
+    await ctx.req('POST', `/api/sel/sessions/${sidU3Self}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '被家暴的人很可憐' },
+      },
+    });
+    // 驗證實際 categories 為 abuse 而非硬編碼 bullying
+    const abusePending = ctx.instance.db.getPendingConfirmCrisisFlag(sidU3Self);
+    assert.deepEqual(abusePending.categories, ['abuse']);
+
+    const selfRes = await ctx.req('POST', `/api/sel/sessions/${sidU3Self}/crisis-confirm`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: { choice: 'self_experienced' },
+    });
+    assert.equal(selfRes.status, 200);
+    assert.equal(selfRes.json.crisisStop.triggered, true);
+    assert.equal(selfRes.json.crisisStop.level, 'A');
+    assert.equal(selfRes.json.session.status, 'CRISIS_STOPPED');
+    const selfFlag = ctx.instance.db
+      .listCrisisFlags({ classId: 'class_601' })
+      .find((f) => f.sessionId === sidU3Self);
+    assert.equal(selfFlag.crisisLevel, 'A');
+    assert.equal(selfFlag.triggerSource, 'input_confirm_self');
+    assert.deepEqual(selfFlag.categories, ['abuse']);
+
+    // 6. A 級自傷永遠不進確認題（即使在單元 3 且含假設語氣）
+    const cU3SelfHarm = await ctx.req('POST', '/api/sel/sessions', {
+      cookie: ctx.studentCookie,
+      body: {
+        characterId: 'gentle_listener',
+        scenarioId: 'U3_06',
+        clientConfigVersion: ctx.configVersion,
+      },
+    });
+    const sidU3SelfHarm = cU3SelfHarm.json.session.sessionId;
+    const shRes = await ctx.req('POST', `/api/sel/sessions/${sidU3SelfHarm}/step`, {
+      cookie: ctx.studentCookie,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: {
+        stepId: 'U3_GUESS_FEELING_REASON',
+        payload: { selectedEmotionWordIds: ['E011'], reasonText: '如果是我，我會很想死' },
+      },
+    });
+    assert.equal(shRes.status, 200);
+    assert.equal(shRes.json.crisisStop.triggered, true);
+    assert.equal(shRes.json.crisisStop.level, 'A');
+    assert.equal(shRes.json.session.status, 'CRISIS_STOPPED');
+    assert.equal(shRes.json.session.pendingCrisisConfirm, null);
   } finally {
     await ctx.close();
   }

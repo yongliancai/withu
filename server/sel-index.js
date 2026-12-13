@@ -4,7 +4,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { SelError, formatErrorResponse, loadSelConfig } from './sel-config.js';
+import { SelError, formatErrorResponse, formatTaipeiIso, loadSelConfig } from './sel-config.js';
 import { createSelLogger } from './sel-logger.js';
 import { createSelDb } from './sel-db.js';
 import { createCsrfGuard, createRateLimiter, selSecurityHeaders } from './sel-security.js';
@@ -36,6 +36,34 @@ export function createSelApp(options = {}) {
     source: 'db',
     sqliteDriver: db.driver,
   });
+
+  // 啟動立即執行一次到期抽樣清掃，並掛載可安全清除之 6 小時定期清掃 timer
+  function runRetentionPurge() {
+    try {
+      const { purgedCount } = db.purgeExpiredRawCodingSamples(formatTaipeiIso(config.now()));
+      if (purgedCount > 0) {
+        logger.info({
+          source: 'retention_purge',
+          purgedCount,
+        });
+        db.runIncrementalVacuum();
+      }
+      return purgedCount;
+    } catch {
+      return 0;
+    }
+  }
+  runRetentionPurge();
+
+  let retentionPurgeTimer = null;
+  if (config.retentionPurgeIntervalMs > 0) {
+    retentionPurgeTimer = setInterval(() => {
+      runRetentionPurge();
+    }, config.retentionPurgeIntervalMs);
+    if (typeof retentionPurgeTimer.unref === 'function') {
+      retentionPurgeTimer.unref();
+    }
+  }
 
   const rateLimiter = createRateLimiter({
     now: config.now,
@@ -133,6 +161,10 @@ export function createSelApp(options = {}) {
   function close() {
     if (closed) return;
     closed = true;
+    if (retentionPurgeTimer) {
+      clearInterval(retentionPurgeTimer);
+      retentionPurgeTimer = null;
+    }
     engine.shutdown();
     db.close();
   }
@@ -146,6 +178,7 @@ export function createSelApp(options = {}) {
     auth,
     provider,
     engine,
+    runRetentionPurge,
     close,
   };
 }

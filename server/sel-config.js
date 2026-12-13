@@ -1,14 +1,23 @@
-// WithU 兒童 SEL v3 — 兒童版組態載入與統一錯誤工具（M1，預設鎖定 stub 與留存關閉）
+// WithU 兒童 SEL v3 — 兒童版組態載入與統一錯誤工具（M2，預設鎖定 stub 與留存關閉、正式內容包 v1）
 // 嚴禁讀取 .env* 或真實 API 金鑰。
 
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ERROR_CODES,
   LIMITS,
+  RAW_SAMPLE_DEFAULT_RATE,
+  RAW_SAMPLE_DEFAULT_TTL_DAYS,
+  RAW_SAMPLE_MAX_RATE,
+  RAW_SAMPLE_MAX_TTL_DAYS,
+  RAW_SAMPLE_MIN_RATE,
+  RAW_SAMPLE_MIN_TTL_DAYS,
   RESEARCH_DEF_VERSION,
   TIMEOUTS_MS,
+  UNITS,
 } from '../shared/sel-contract.js';
 import { assertSafetyRulesLoaded } from './sel-safety-rules.js';
 
@@ -208,6 +217,110 @@ function resolveAuthPepper(rawPepper, publicOrigin) {
   return trimmed || DEV_DEFAULT_AUTH_PEPPER;
 }
 
+function parseRawSampleRate(raw) {
+  if (raw === undefined || raw === null || raw === '') return RAW_SAMPLE_DEFAULT_RATE;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < RAW_SAMPLE_MIN_RATE || num > RAW_SAMPLE_MAX_RATE) {
+    throw new Error(
+      `INVALID_SEL_RAW_SAMPLE_RATE: SEL_RAW_SAMPLE_RATE 必須介於 ${RAW_SAMPLE_MIN_RATE} 與 ${RAW_SAMPLE_MAX_RATE} 之間。`
+    );
+  }
+  return num;
+}
+
+function parseRawSampleTtlDays(raw) {
+  if (raw === undefined || raw === null || raw === '') return RAW_SAMPLE_DEFAULT_TTL_DAYS;
+  const num = Number(raw);
+  if (
+    !Number.isInteger(num) ||
+    num < RAW_SAMPLE_MIN_TTL_DAYS ||
+    num > RAW_SAMPLE_MAX_TTL_DAYS
+  ) {
+    throw new Error(
+      `INVALID_SEL_RAW_SAMPLE_TTL_DAYS: SEL_RAW_SAMPLE_TTL_DAYS 必須為 ${RAW_SAMPLE_MIN_TTL_DAYS}～${RAW_SAMPLE_MAX_TTL_DAYS} 之整數（禁止 0 或無限期）。`
+    );
+  }
+  return num;
+}
+
+function parseRawSampleUnits(raw) {
+  if (raw === undefined || raw === null || raw === '') return Object.freeze([...UNITS]);
+  const tokens = Array.isArray(raw)
+    ? raw
+    : String(raw)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error('INVALID_SEL_RAW_SAMPLE_UNITS: SEL_RAW_SAMPLE_UNITS 不可為空。');
+  }
+  const units = [];
+  const seen = new Set();
+  for (const t of tokens) {
+    const n = Number(t);
+    if (!Number.isInteger(n) || !UNITS.includes(n)) {
+      throw new Error('INVALID_SEL_RAW_SAMPLE_UNITS: SEL_RAW_SAMPLE_UNITS 僅允許 1..4 整數。');
+    }
+    if (!seen.has(n)) {
+      seen.add(n);
+      units.push(n);
+    }
+  }
+  return Object.freeze(units);
+}
+
+function resolveRawExportPubkey({ rawPem, rawPath, freeTextRetentionEnabled }) {
+  let pemText = '';
+  if (typeof rawPem === 'string' && rawPem.trim()) {
+    pemText = rawPem.replace(/\\n/g, '\n').trim();
+  } else if (typeof rawPath === 'string' && rawPath.trim()) {
+    const resolved = path.resolve(rawPath.trim());
+    if (!fs.existsSync(resolved)) {
+      throw new Error('MISSING_SEL_RAW_EXPORT_PUBKEY: 指定的 SEL_RAW_EXPORT_PUBKEY_PATH 檔案不存在。');
+    }
+    pemText = fs.readFileSync(resolved, 'utf8').trim();
+  }
+
+  if (!pemText) {
+    if (freeTextRetentionEnabled) {
+      throw new Error(
+        'MISSING_SEL_RAW_EXPORT_PUBKEY: 啟用 FREE_TEXT_RETENTION=true 時必須設定合法 RSA-OAEP (>=2048-bit) 公鑰。'
+      );
+    }
+    return { pem: null, fingerprint: null };
+  }
+
+  if (/PRIVATE KEY/i.test(pemText)) {
+    throw new Error(
+      'INVALID_SEL_RAW_EXPORT_PUBKEY: 伺服器端嚴禁存放私鑰，僅允許設定離線研究員公鑰。'
+    );
+  }
+
+  let keyObj;
+  try {
+    keyObj = crypto.createPublicKey(pemText);
+  } catch {
+    throw new Error('INVALID_SEL_RAW_EXPORT_PUBKEY: 公鑰 PEM 格式不合法。');
+  }
+
+  if (keyObj.type !== 'public' || keyObj.asymmetricKeyType !== 'rsa') {
+    throw new Error('INVALID_SEL_RAW_EXPORT_PUBKEY: 僅接受合法 RSA 公鑰。');
+  }
+
+  const modulusLength = keyObj.asymmetricKeyDetails?.modulusLength ?? 0;
+  if (modulusLength < 2048) {
+    throw new Error(
+      `WEAK_SEL_RAW_EXPORT_PUBKEY: RSA 公鑰長度至少須 2048-bit（目前 ${modulusLength}-bit）。`
+    );
+  }
+
+  const spkiDer = keyObj.export({ type: 'spki', format: 'der' });
+  const normalizedPem = keyObj.export({ type: 'spki', format: 'pem' }).toString('utf8');
+  const fingerprint = crypto.createHash('sha256').update(spkiDer).digest('hex').slice(0, 16);
+
+  return { pem: normalizedPem, fingerprint };
+}
+
 export function loadSelConfig(overrides = {}) {
   // 啟動強制驗證唯讀安全規則模組
   assertSafetyRulesLoaded();
@@ -218,7 +331,7 @@ export function loadSelConfig(overrides = {}) {
     overrides.publicOrigin ?? process.env.SEL_PUBLIC_ORIGIN ?? `http://localhost:${port}`
   );
 
-  // M1 預設強制 stub 與不留存自由文字
+  // M2 預設仍強制 stub 與不留存自由文字
   const rawProviderMode = overrides.providerMode ?? process.env.PROVIDER_MODE ?? 'stub';
   const providerMode = rawProviderMode === 'openai' ? 'openai' : 'stub';
 
@@ -226,6 +339,31 @@ export function loadSelConfig(overrides = {}) {
     overrides.freeTextRetentionEnabled ?? process.env.FREE_TEXT_RETENTION,
     false
   );
+
+  const rawSampleRate = parseRawSampleRate(
+    overrides.rawSampleRate !== undefined ? overrides.rawSampleRate : process.env.SEL_RAW_SAMPLE_RATE
+  );
+  const rawSampleTtlDays = parseRawSampleTtlDays(
+    overrides.rawSampleTtlDays !== undefined
+      ? overrides.rawSampleTtlDays
+      : process.env.SEL_RAW_SAMPLE_TTL_DAYS
+  );
+  const rawSampleUnits = parseRawSampleUnits(
+    overrides.rawSampleUnits !== undefined
+      ? overrides.rawSampleUnits
+      : process.env.SEL_RAW_SAMPLE_UNITS
+  );
+  const resolvedPubkey = resolveRawExportPubkey({
+    rawPem:
+      overrides.rawExportPubkeyPem !== undefined
+        ? overrides.rawExportPubkeyPem
+        : process.env.SEL_RAW_EXPORT_PUBKEY_PEM,
+    rawPath:
+      overrides.rawExportPubkeyPath !== undefined
+        ? overrides.rawExportPubkeyPath
+        : process.env.SEL_RAW_EXPORT_PUBKEY_PATH,
+    freeTextRetentionEnabled,
+  });
 
   const authPepper = resolveAuthPepper(
     overrides.authPepper !== undefined ? overrides.authPepper : process.env.SEL_AUTH_PEPPER,
@@ -257,6 +395,7 @@ export function loadSelConfig(overrides = {}) {
   });
 
   const now = typeof overrides.now === 'function' ? overrides.now : () => Date.now();
+  const envPackPath = process.env.SEL_CONTENT_PACK_PATH?.trim() || null;
 
   return Object.freeze({
     port,
@@ -266,15 +405,24 @@ export function loadSelConfig(overrides = {}) {
     isHttps: publicOrigin.startsWith('https://'),
     providerMode,
     freeTextRetentionEnabled,
+    rawSampleRate,
+    rawSampleTtlDays,
+    rawSampleUnits,
+    rawExportPubkeyPem: resolvedPubkey.pem,
+    rawExportPubkeyFingerprint: resolvedPubkey.fingerprint,
+    pubkeyFingerprint: resolvedPubkey.fingerprint,
     authPepper,
     trustProxy,
     teacherIps: Object.freeze(teacherIps),
     timeouts,
     limits,
     contentPackPath:
-      overrides.contentPackPath ?? path.join(REPO_ROOT, 'config', 'sel-content-pack.example.json'),
+      overrides.contentPackPath ??
+      envPackPath ??
+      path.join(REPO_ROOT, 'config', 'sel-content-pack.v1.json'),
     publicDir: overrides.publicDir ?? path.join(REPO_ROOT, 'public', 'sel'),
     sweepIntervalMs: Number(overrides.sweepIntervalMs ?? 30_000),
+    retentionPurgeIntervalMs: Number(overrides.retentionPurgeIntervalMs ?? 6 * 60 * 60 * 1000),
     now,
   });
 }

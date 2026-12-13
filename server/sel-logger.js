@@ -17,6 +17,7 @@ const ALLOWED_SOURCES = new Set([
   'student',
   'teacher',
   'db',
+  'retention_purge',
   'system',
 ]);
 const ALLOWED_UNITS = new Set(UNITS);
@@ -69,9 +70,15 @@ function sanitizeSqliteDriver(driver) {
   return typeof driver === 'string' && ALLOWED_SQLITE_DRIVERS.has(driver) ? driver : null;
 }
 
+function sanitizePurgedCount(count) {
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return null;
+  return count;
+}
+
 export function createSelLogger({ db = null, stream = process.stdout, silent = false, now = () => Date.now() } = {}) {
   function log(entry = {}) {
     const sqliteDriver = sanitizeSqliteDriver(entry.sqliteDriver);
+    const purgedCount = sanitizePurgedCount(entry.purgedCount);
     const record = {
       eventId: `evt_${crypto.randomUUID()}`,
       level: sanitizeLevel(entry.level),
@@ -83,6 +90,7 @@ export function createSelLogger({ db = null, stream = process.stdout, silent = f
       stepId: sanitizeStepId(entry.stepId),
       latencyMs: sanitizeLatencyMs(entry.latencyMs),
       ...(sqliteDriver ? { sqliteDriver } : {}),
+      ...(purgedCount !== null ? { purgedCount } : {}),
       timestamp: formatTaipeiIso(now()),
     };
 

@@ -1,12 +1,16 @@
-// WithU 兒童 SEL v3 — 教師分班控制台 API 與 50 欄 CSV 匯出（/api/teacher/*，對齊 contract-draft.md §5.3）
+// WithU 兒童 SEL v3 — 教師分班控制台 API、51 欄 CSV 匯出與 10% 抽樣加密匯出／銷毀（M2）
 
+import crypto from 'node:crypto';
 import express from 'express';
 import {
   CLASS_MODES,
   CRISIS_LEVELS,
   CRISIS_RESOLUTION_CODES,
+  CSV_CRISIS_TRIGGER_SOURCES,
   CSV_HEADERS,
   LIMITS,
+  RAW_SAMPLE_PURGE_CONFIRM_CODE,
+  RAW_SAMPLE_PURGE_REASON_CODES,
   RESEARCH_DEF_VERSION,
   UNITS,
 } from '../shared/sel-contract.js';
@@ -118,6 +122,12 @@ export function buildExportCsv(rows) {
       crisis_level: row.crisisLevel || '',
       crisis_resolution: row.crisisResolution || '',
       coding_status: row.codingStatus || 'na',
+      crisis_trigger_source:
+        row.crisisTriggerSource &&
+        row.crisisTriggerSource !== 'input_confirm_pending' &&
+        CSV_CRISIS_TRIGGER_SOURCES.includes(row.crisisTriggerSource)
+          ? row.crisisTriggerSource
+          : '',
     };
 
     lines.push(CSV_HEADERS.map((h) => escapeCsvCell(recordByHeader[h])).join(','));
@@ -613,7 +623,7 @@ export function createSelTeacherRouter({ config, db, auth, engine, rateLimiter, 
     }
   });
 
-  // 12. GET /api/teacher/export.csv（50 欄固定表頭＋UTF-8 BOM＋公式跳脫＋匯出稽核）
+  // 12. GET /api/teacher/export.csv（51 欄固定表頭＋UTF-8 BOM＋公式跳脫＋匯出稽核）
   router.get('/export.csv', auth.requireTeacherAuth(), (req, res, next) => {
     try {
       const { classId, unit, from, to } = req.query;
@@ -647,11 +657,157 @@ export function createSelTeacherRouter({ config, db, auth, engine, rateLimiter, 
       const csv = buildExportCsv(rows);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="sel-export.csv"');
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(200).send(csv);
     } catch (err) {
       return next(err);
     }
   });
+
+  // 14. GET /api/teacher/samples/export.enc.jsonl（限 research_admin＋匯出前清掃到期＋零明文＋稽核）
+  router.get(
+    '/samples/export.enc.jsonl',
+    auth.requireTeacherAuth({ role: 'research_admin' }),
+    (req, res, next) => {
+      try {
+        const { classId, unit, from, to } = req.query;
+        if (classId && String(classId) !== '*') {
+          auth.assertTeacherClassScope(req.teacher, String(classId));
+        }
+        if (unit !== undefined && unit !== '' && !UNITS.includes(Number(unit))) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'unit' });
+        }
+
+        // 匯出前強制清掃逾期樣本列（永不匯出到期資料）
+        const purgeRes = db.purgeExpiredRawCodingSamples(formatTaipeiIso(config.now()));
+        if (purgeRes.purgedCount > 0) {
+          logger?.info({
+            source: 'retention_purge',
+            purgedCount: purgeRes.purgedCount,
+          });
+        }
+
+        const allowed = auth.getTeacherAllowedClassIdsForQuery(req.teacher);
+        if (Array.isArray(allowed) && allowed.length === 0) {
+          throw new SelError('FORBIDDEN_CLASS_SCOPE');
+        }
+
+        const effectiveClassId = classId && String(classId) !== '*' ? String(classId) : null;
+        const rows = db.listRawCodingSamplesForExport({
+          allowedClassIds: allowed,
+          classId: effectiveClassId,
+          unit: unit !== undefined && unit !== '' ? Number(unit) : null,
+          from: from ? String(from) : null,
+          to: to ? String(to) : null,
+        });
+
+        const ndjson = rows.length > 0 ? `${rows.map((r) => JSON.stringify(r)).join('\n')}\n` : '';
+        const batchSha256 = crypto.createHash('sha256').update(ndjson, 'utf8').digest('hex');
+        const pubkeyFingerprint =
+          rows[0]?.pubkeyFingerprint || config.rawExportPubkeyFingerprint || null;
+
+        db.insertTeacherAuditLog({
+          actorTeacherId: req.teacher.teacherId,
+          actorRole: req.teacher.role,
+          action: 'EXPORT_ENCRYPTED_RAW_SAMPLES',
+          classId: effectiveClassId,
+          detail: {
+            exportedCount: rows.length,
+            unitFilter: unit !== undefined && unit !== '' ? Number(unit) : null,
+            pubkeyFingerprint,
+            batchSha256,
+          },
+        });
+
+        const yyyymmdd = formatTaipeiIso(config.now()).slice(0, 10).replace(/-/g, '');
+        const safeClassSlug = (effectiveClassId || 'all').replace(/[^a-zA-Z0-9_-]/g, '_');
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="withu-sel-samples-${safeClassSlug}-${yyyymmdd}.enc.jsonl"`
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).send(ndjson);
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // 15. POST /api/teacher/samples/purge（限 research_admin＋嚴格 CSRF＋確認碼＋撤回同意銷毀＋稽核）
+  router.post(
+    '/samples/purge',
+    auth.requireTeacherAuth({ role: 'research_admin' }),
+    (req, res, next) => {
+      try {
+        const body = req.body || {};
+        if (body.confirmCode !== RAW_SAMPLE_PURGE_CONFIRM_CODE) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'confirmCode' });
+        }
+        if (!RAW_SAMPLE_PURGE_REASON_CODES.includes(body.reasonCode)) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'reasonCode' });
+        }
+
+        const allowed = auth.getTeacherAllowedClassIdsForQuery(req.teacher);
+        if (Array.isArray(allowed) && allowed.length === 0) {
+          throw new SelError('FORBIDDEN_CLASS_SCOPE');
+        }
+
+        const rawClassId = body.classId !== undefined && body.classId !== null ? String(body.classId).trim() : '';
+        const effectiveClassId = rawClassId && rawClassId !== '*' ? rawClassId : null;
+        if (effectiveClassId) {
+          auth.assertTeacherClassScope(req.teacher, effectiveClassId);
+        } else if (body.reasonCode !== 'study_closed' && !rawClassId) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'classId' });
+        }
+
+        const beforeIso = body.beforeIso !== undefined && body.beforeIso !== null ? String(body.beforeIso).trim() : null;
+        if (beforeIso && !Number.isFinite(Date.parse(beforeIso))) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'beforeIso' });
+        }
+
+        const studyCode = body.studyCode !== undefined && body.studyCode !== null ? String(body.studyCode).trim() : null;
+        if (body.reasonCode === 'parent_consent_withdrawn' && !studyCode) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'studyCode' });
+        }
+
+        const purgeResult = db.purgeRawCodingSamples({
+          classId: effectiveClassId,
+          beforeIso,
+          studyCode,
+          withdrawConsent: body.reasonCode === 'parent_consent_withdrawn',
+        });
+
+        const auditId = db.insertTeacherAuditLog({
+          actorTeacherId: req.teacher.teacherId,
+          actorRole: req.teacher.role,
+          action: 'PURGE_RAW_SAMPLES',
+          classId: effectiveClassId,
+          detail: {
+            reasonCode: body.reasonCode,
+            purgedCount: purgeResult.purgedCount,
+            studyCode: studyCode || null,
+            consentWithdrawn: purgeResult.consentWithdrawn,
+          },
+        });
+
+        logger?.info({
+          source: 'retention_purge',
+          purgedCount: purgeResult.purgedCount,
+        });
+
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).json({
+          purgedCount: purgeResult.purgedCount,
+          reasonCode: body.reasonCode,
+          consentWithdrawn: purgeResult.consentWithdrawn,
+          auditId,
+        });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
 
   return router;
 }

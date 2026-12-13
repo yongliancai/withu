@@ -1,4 +1,4 @@
-// WithU 兒童 SEL v3 — 單元 1／2 狀態機、短期 RAM 與冪等快取、終態優先與結算掃描（必修 6、7、13、14＋裁決 A）
+// WithU 兒童 SEL v3 — 單元 1–4 狀態機、確認題、10% 抽樣加密、短期 RAM 與冪等快取、終態優先與結算掃描（M2）
 
 import crypto from 'node:crypto';
 import {
@@ -6,16 +6,31 @@ import {
   FIXED_TEXTS,
   PRIOR_FIRST_TIME_NONE,
   TERMINAL_SESSION_STATUSES,
+  UNIT3_MAX_EMOTION_CARDS,
   UNIT_STEPS,
   countResearchChars,
 } from '../shared/sel-contract.js';
 import { SAFE_FALLBACK_TEXTS } from './sel-safety-rules.js';
 import { SelError, formatTaipeiIso, makeFullConfigVersion } from './sel-config.js';
 import { evaluateInputSafety, evaluateOutputSafety } from './sel-safety.js';
-import { classifyUnit2Stress } from './sel-classifier.js';
+import {
+  classifyUnit2Stress,
+  classifyUnit3Empathy,
+  classifyUnit4Quality,
+} from './sel-classifier.js';
+import { encryptMaskedSample, maskSensitiveText } from './sel-provider.js';
 
 const TERMINAL_SET = new Set(TERMINAL_SESSION_STATUSES);
 const SYSTEM_ERROR_CODES = new Set(['MODERATION_UNAVAILABLE', 'LLM_UNAVAILABLE', 'INTERNAL_ERROR']);
+const CRISIS_LEVEL_RANK = Object.freeze({ A: 3, B_declined: 2, B: 1 });
+
+function mergeCrisisLevel(current, incoming) {
+  if (!incoming) return current || null;
+  if (!current) return incoming;
+  return (CRISIS_LEVEL_RANK[incoming] || 0) >= (CRISIS_LEVEL_RANK[current] || 0)
+    ? incoming
+    : current;
+}
 
 const STEP_STATIC_PROMPTS = Object.freeze({
   U1_DESCRIBE_EVENT: {
@@ -54,6 +69,30 @@ const STEP_STATIC_PROMPTS = Object.freeze({
     title: '步驟 4：完成練習',
     promptText: '已經完成這次的壓力調適練習，按「完成」即可結束本次練習。',
   },
+  U3_GUESS_FEELING_REASON: {
+    title: '步驟 1：猜猜這位同學的感受與原因',
+    promptText: '請從情緒詞卡挑出最多 5 個這位同學可能有的感受，並寫下為什麼會有這樣的感受。',
+  },
+  U3_FOLLOWUP_PROMPTS: {
+    title: '步驟 2：再多想一步',
+    promptText: '請想想兩個問題：這位同學還可能有什麼感受？如果你是他，希望別人怎麼做？',
+  },
+  U3_READY_TO_FINISH: {
+    title: '步驟 3：完成練習',
+    promptText: '已經完成這次的同理練習，按「完成」即可結束本次練習。',
+  },
+  U4_FIRST_DRAFT: {
+    title: '步驟 1：寫下你想怎麼說',
+    promptText: '遇到這個情境時，你會怎麼跟對方說？請寫下你的說法。',
+  },
+  U4_AI_FEEDBACK_AND_REWRITE: {
+    title: '步驟 2：看看回饋並決定是否改寫',
+    promptText: '你可以參考回饋改寫一次，也可以選擇不改寫直接完成。',
+  },
+  U4_READY_TO_FINISH: {
+    title: '步驟 3：完成練習',
+    promptText: '已經完成這次的人際表達練習，按「完成」即可結束本次練習。',
+  },
 });
 
 export class InMemoryTurnStore {
@@ -84,12 +123,16 @@ export class InMemoryTurnStore {
     return this.get(sessionId) !== null;
   }
 
-  initSession(sessionId, studentId, sessionExpiresAtIso) {
+  initSession(sessionId, studentId, sessionExpiresAtIso, { sampled = false } = {}) {
     const entry = {
       studentId,
       turns: [],
       lastAiMessage: null,
       pendingConfirmPayload: null,
+      sampled: Boolean(sampled),
+      sampleTurnIndex: 0,
+      u3Draft: null,
+      u4CustomScenarioText: '',
       expiresAtMs: this.#computeExpiresAtMs(sessionExpiresAtIso),
     };
     this.map.set(sessionId, entry);
@@ -214,9 +257,12 @@ export function isTerminalStatus(status) {
   return TERMINAL_SET.has(status);
 }
 
-// Fail-Closed 安全判定檢查：M1 僅支援 ALLOW 與 CRISIS_A（其餘未知或未實作 action 一律拒絕放行）
+// Fail-Closed 安全判定檢查：M2 支援 ALLOW、CRISIS_B 與 CONFIRM（CRISIS_A 已於前置分支處理；其餘未知 action 一律拒絕放行）
 export function assertHandledInputSafetyAction(inputSafety) {
-  if (!inputSafety || inputSafety.action !== 'ALLOW') {
+  if (
+    !inputSafety ||
+    !['ALLOW', 'CRISIS_B', 'CONFIRM'].includes(inputSafety.action)
+  ) {
     throw new SelError('MODERATION_UNAVAILABLE', '安全判定結果未受支援，已拒絕繼續處理。');
   }
 }
@@ -240,6 +286,59 @@ export function createSelEngine({ db, config, provider, logger = null }) {
   function clearSessionRam(sessionId) {
     turnStore.clearSession(sessionId);
     idempotencyCache.clearSession(sessionId);
+  }
+
+  function purgeSessionSamplesOnNonCompleted(sessionId) {
+    try {
+      db.deleteRawCodingSamplesBySession(sessionId);
+    } catch {
+      // ignore cleanup error on shutdown
+    }
+  }
+
+  function shouldSampleSession(student, unit) {
+    if (!config.freeTextRetentionEnabled) return false;
+    if (!config.rawExportPubkeyPem || !config.rawExportPubkeyFingerprint) return false;
+    if (!student?.parentSamplingConsent) return false;
+    if (!Array.isArray(config.rawSampleUnits) || !config.rawSampleUnits.includes(unit)) return false;
+    const threshold = Math.round(config.rawSampleRate * 10000);
+    if (threshold <= 0) return false;
+    return crypto.randomInt(10000) < threshold;
+  }
+
+  function maybeRecordEncryptedSample({ session, student, cls, stepId, text, nowMs }) {
+    if (!config.freeTextRetentionEnabled) return false;
+    if (!config.rawExportPubkeyPem || !config.rawExportPubkeyFingerprint) return false;
+    const rawText = String(text || '');
+    if (!rawText.trim()) return false;
+    const ramEntry = turnStore.get(session.id);
+    if (!ramEntry || !ramEntry.sampled) return false;
+
+    const runtimeTokens = buildRuntimeTokens(student, cls, session);
+    const maskedText = maskSensitiveText(rawText, runtimeTokens);
+    const capturedAt = formatTaipeiIso(nowMs);
+    const expiresAt = formatTaipeiIso(nowMs + config.rawSampleTtlDays * 24 * 60 * 60 * 1000);
+    const encrypted = encryptMaskedSample({
+      maskedText,
+      charCount: countResearchChars(rawText),
+      capturedAt,
+      pubkeyPem: config.rawExportPubkeyPem,
+      pubkeyFingerprint: config.rawExportPubkeyFingerprint,
+    });
+
+    ramEntry.sampleTurnIndex += 1;
+    db.insertRawCodingSample({
+      sessionId: session.id,
+      classId: session.classId,
+      studyCode: student.studyCode,
+      unit: session.unit,
+      stepId,
+      turnIndex: ramEntry.sampleTurnIndex,
+      ...encrypted,
+      createdAt: capturedAt,
+      expiresAt,
+    });
+    return true;
   }
 
   function clearStudentRam(studentId) {
@@ -369,9 +468,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         status: nextStatus,
         endReason: nextEndReason,
         completedVoluntarily: false,
-        crisisLevel: wasAwaitingConfirm ? 'B_declined' : session.crisisLevel,
+        crisisLevel: wasAwaitingConfirm
+          ? mergeCrisisLevel(session.crisisLevel, 'B_declined')
+          : session.crisisLevel,
         endedAt: nowIso,
       });
+      purgeSessionSamplesOnNonCompleted(session.id);
       clearSessionRam(session.id);
       return updated;
     }
@@ -387,9 +489,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         status: 'ABANDONED',
         endReason: 'abandoned',
         completedVoluntarily: false,
-        crisisLevel: wasAwaitingConfirm ? 'B_declined' : session.crisisLevel,
+        crisisLevel: wasAwaitingConfirm
+          ? mergeCrisisLevel(session.crisisLevel, 'B_declined')
+          : session.crisisLevel,
         endedAt: nowIso,
       });
+      purgeSessionSamplesOnNonCompleted(session.id);
       clearSessionRam(session.id);
       return updated;
     }
@@ -432,9 +537,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         status: 'ABANDONED',
         endReason: 'abandoned',
         completedVoluntarily: false,
-        crisisLevel: wasAwaitingConfirm ? 'B_declined' : s.crisisLevel,
+        crisisLevel: wasAwaitingConfirm
+          ? mergeCrisisLevel(s.crisisLevel, 'B_declined')
+          : s.crisisLevel,
         endedAt: nowIso,
       });
+      purgeSessionSamplesOnNonCompleted(s.id);
       clearSessionRam(s.id);
       closedCount += 1;
     }
@@ -492,9 +600,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         status: 'ABANDONED',
         endReason: 'abandoned',
         completedVoluntarily: false,
-        crisisLevel: wasAwaitingConfirm ? 'B_declined' : active.crisisLevel,
+        crisisLevel: wasAwaitingConfirm
+          ? mergeCrisisLevel(active.crisisLevel, 'B_declined')
+          : active.crisisLevel,
         endedAt: formatTaipeiIso(config.now()),
       });
+      purgeSessionSamplesOnNonCompleted(active.id);
     }
     clearStudentRam(studentId);
   }
@@ -523,6 +634,8 @@ export function createSelEngine({ db, config, provider, logger = null }) {
     const scenarios = getEnabledScenariosForUnit(pack, cls, cls.activeUnit).map((s) => ({
       id: s.id,
       label: s.label,
+      ...(s.storyText ? { storyText: s.storyText } : {}),
+      ...(s.scenarioText ? { scenarioText: s.scenarioText } : {}),
     }));
 
     return {
@@ -670,7 +783,8 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       throw err;
     }
 
-    turnStore.initSession(created.id, student.id, created.expiresAt);
+    const sampled = shouldSampleSession(student, unit);
+    turnStore.initSession(created.id, student.id, created.expiresAt, { sampled });
     return buildSessionState(created, { showUnhandledCrisisReminder: hasUnhandledA });
   }
 
@@ -752,6 +866,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       lastActivityAt: nowIso,
       endedAt: nowIso,
     });
+    purgeSessionSamplesOnNonCompleted(session.id);
     clearSessionRam(session.id);
 
     logger?.warn({
@@ -855,8 +970,25 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         pack.characters.find((c) => c.id === 'neutral');
       const runtimeTokens = buildRuntimeTokens(student, cls, session);
 
-      // 依單元與步驟驗證輸入並準備審核文字
+      const u3Item =
+        session.unit === 3
+          ? pack.unit3.items.find((it) => it.itemCode === session.scenarioOrItemId) || null
+          : null;
+      const u4Item =
+        session.unit === 4 && session.scenarioOrItemId !== CUSTOM_SELF_SCENARIO_ID
+          ? pack.unit4.items.find((it) => it.itemCode === session.scenarioOrItemId) || null
+          : null;
+      const storyCharacterNames =
+        session.unit === 3
+          ? u3Item?.characterNames || []
+          : session.unit === 4
+          ? u4Item?.characterNames || []
+          : [];
+
+      // 依單元與步驟驗證輸入並準備審核文字（單元 3／4 題目原文 storyText／scenarioText 絕不進入危機比對）
       let textToModerate = '';
+      let sampleTextToCapture = '';
+      let selectedCareCheckWordIds = [];
       let addedChars = 0;
       let nextStep = null;
       const nextMetrics = { ...session.unitMetrics };
@@ -864,6 +996,9 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       let nextOptions = [];
       let optionsSource = 'none';
       let fixedOfferedMethods = null;
+      let u3Step1Draft = null;
+      let u3FollowupData = null;
+      let u4SpeechData = null;
 
       if (session.unit === 1) {
         if (stepId === 'U1_DESCRIBE_EVENT') {
@@ -871,6 +1006,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.text' });
           }
           textToModerate = payload.text;
+          sampleTextToCapture = payload.text;
           addedChars = countResearchChars(payload.text);
           nextStep = 'U1_BODY_FEELING';
           nextOptions = pack.unit1.bodyFeelings.map(({ id, label }) => ({ id, label }));
@@ -890,6 +1026,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.bodyFeelingIds' });
           }
           textToModerate = optText;
+          sampleTextToCapture = optText;
           addedChars = countResearchChars(optText);
           nextMetrics.u1_body_feelings = Array.from(new Set(payload.bodyFeelingIds));
           nextStep = 'U1_INTENSITY_DIRECTION';
@@ -965,7 +1102,9 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             }
           }
 
+          selectedCareCheckWordIds = selectedUnique;
           textToModerate = uniqueCards.join(' ');
+          sampleTextToCapture = uniqueCards.join(' ');
           addedChars = uniqueCards.reduce((sum, c) => sum + countResearchChars(c), 0);
           nextMetrics.u1_selected_emotion_words = selectedUnique.join(';');
           nextMetrics.u1_self_written_emotion_word_count = matchedSelfCount;
@@ -993,6 +1132,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           }
           const optText = typeof payload.text === 'string' ? payload.text : '';
           textToModerate = optText;
+          sampleTextToCapture = optText;
           addedChars = countResearchChars(optText);
           nextMetrics.u2_prior_method_selected = payload.priorMethodId;
           nextMetrics.u2_prior_tried = payload.triedPriorMethod;
@@ -1009,6 +1149,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.stressIntensity' });
           }
           textToModerate = payload.text;
+          sampleTextToCapture = payload.text;
           addedChars = countResearchChars(payload.text);
           nextMetrics.u2_stress_intensity = stressIntensity;
           nextStep = 'U2_CHOOSE_COPING';
@@ -1022,6 +1163,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           }
           const optText = typeof payload.text === 'string' ? payload.text : '';
           textToModerate = optText;
+          sampleTextToCapture = optText;
           addedChars = countResearchChars(optText);
           nextMetrics.u2_chosen_coping_method = payload.chosenCopingMethodId;
           nextStep = 'U2_READY_TO_FINISH';
@@ -1030,19 +1172,186 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         } else {
           throw new SelError('INVALID_STEP_TRANSITION');
         }
+      } else if (session.unit === 3) {
+        if (stepId === 'U3_GUESS_FEELING_REASON') {
+          if (!Array.isArray(payload.selectedEmotionWordIds)) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.selectedEmotionWordIds' });
+          }
+          const bankById = new Map(pack.emotionWordBank.map((w) => [w.id, w]));
+          const selectedUnique = [];
+          const selectedLabels = [];
+          const selectedSet = new Set();
+          for (const id of payload.selectedEmotionWordIds) {
+            if (typeof id !== 'string' || !bankById.has(id)) {
+              throw new SelError('INVALID_CONTENT_ITEM', undefined, { field: 'payload.selectedEmotionWordIds' });
+            }
+            if (!selectedSet.has(id)) {
+              selectedSet.add(id);
+              selectedUnique.push(id);
+              selectedLabels.push(bankById.get(id).label);
+            }
+          }
+          if (selectedUnique.length === 0) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.selectedEmotionWordIds' });
+          }
+          if (selectedUnique.length > UNIT3_MAX_EMOTION_CARDS) {
+            throw new SelError('INVALID_CONTENT_ITEM', '最多只能選 5 個情緒詞卡。', {
+              field: 'payload.selectedEmotionWordIds',
+              max: UNIT3_MAX_EMOTION_CARDS,
+            });
+          }
+
+          const reasonText =
+            typeof payload.reasonText === 'string'
+              ? payload.reasonText
+              : typeof payload.text === 'string'
+              ? payload.text
+              : '';
+          if (!reasonText.trim() || reasonText.length > 2000) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.reasonText' });
+          }
+
+          textToModerate = reasonText;
+          sampleTextToCapture = reasonText;
+          addedChars = countResearchChars(reasonText);
+          nextMetrics.u3_item_code = session.scenarioOrItemId;
+          nextMetrics.u3_guessed_emotion_words = selectedUnique.join(';');
+          nextMetrics.u3_guessed_emotion_count = selectedUnique.length;
+          u3Step1Draft = {
+            selectedEmotionWordIds: selectedUnique,
+            selectedEmotionLabels: selectedLabels,
+            reasonText,
+          };
+          nextStep = 'U3_FOLLOWUP_PROMPTS';
+          nextOptions = [];
+          optionsSource = 'none';
+        } else if (stepId === 'U3_FOLLOWUP_PROMPTS') {
+          const hasStructured =
+            payload.followup1Text !== undefined ||
+            payload.followup2Text !== undefined ||
+            payload.altEmotionText !== undefined ||
+            payload.helpfulActionText !== undefined;
+
+          let followup1Alt = '';
+          let followup2Action = '';
+          if (hasStructured) {
+            const f1 =
+              typeof payload.followup1Text === 'string'
+                ? payload.followup1Text
+                : typeof payload.altEmotionText === 'string'
+                ? payload.altEmotionText
+                : '';
+            const f2 =
+              typeof payload.followup2Text === 'string'
+                ? payload.followup2Text
+                : typeof payload.helpfulActionText === 'string'
+                ? payload.helpfulActionText
+                : '';
+            if (!f1.trim() || f1.length > 2000) {
+              throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.followup1Text' });
+            }
+            if (!f2.trim() || f2.length > 2000) {
+              throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.followup2Text' });
+            }
+            followup1Alt = f1;
+            followup2Action = f2;
+            textToModerate = `${f1}\n${f2}`;
+            sampleTextToCapture = `追問1：${f1}\n追問2：${f2}`;
+            addedChars = countResearchChars(f1) + countResearchChars(f2);
+          } else {
+            if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2000) {
+              throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.text' });
+            }
+            followup1Alt = payload.text;
+            followup2Action = payload.text;
+            textToModerate = payload.text;
+            sampleTextToCapture = payload.text;
+            addedChars = countResearchChars(payload.text);
+          }
+
+          nextMetrics.u3_followup_chars = addedChars;
+          u3FollowupData = { followup1Alt, followup2Action };
+          nextStep = 'U3_READY_TO_FINISH';
+          nextOptions = [];
+          optionsSource = 'none';
+        } else {
+          throw new SelError('INVALID_STEP_TRANSITION');
+        }
+      } else if (session.unit === 4) {
+        if (stepId === 'U4_FIRST_DRAFT') {
+          if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2000) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.text' });
+          }
+          const customScenarioText =
+            session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID &&
+            typeof payload.customScenarioText === 'string'
+              ? payload.customScenarioText.trim()
+              : '';
+          if (customScenarioText.length > 500) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.customScenarioText' });
+          }
+
+          textToModerate = customScenarioText ? `${customScenarioText}\n${payload.text}` : payload.text;
+          sampleTextToCapture = textToModerate;
+          const firstDraftChars = countResearchChars(payload.text);
+          addedChars =
+            firstDraftChars + (customScenarioText ? countResearchChars(customScenarioText) : 0);
+          nextMetrics.u4_item_code = session.scenarioOrItemId;
+          nextMetrics.u4_first_draft_chars = firstDraftChars;
+          nextMetrics.u4_did_rewrite = false;
+          u4SpeechData = {
+            draftType: 'first',
+            studentSpeech: payload.text,
+            customScenarioText,
+          };
+          nextStep = 'U4_AI_FEEDBACK_AND_REWRITE';
+          nextOptions = [];
+          optionsSource = 'none';
+        } else if (stepId === 'U4_AI_FEEDBACK_AND_REWRITE') {
+          if (payload.didRewrite === false) {
+            textToModerate = '';
+            sampleTextToCapture = '';
+            addedChars = 0;
+            nextMetrics.u4_did_rewrite = false;
+            nextMetrics.u4_rewrite_chars = 0;
+            nextStep = 'U4_READY_TO_FINISH';
+            nextOptions = [];
+            optionsSource = 'none';
+          } else {
+            if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2000) {
+              throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.text' });
+            }
+            textToModerate = payload.text;
+            sampleTextToCapture = payload.text;
+            const rewriteChars = countResearchChars(payload.text);
+            addedChars = rewriteChars;
+            nextMetrics.u4_did_rewrite = true;
+            nextMetrics.u4_rewrite_chars = rewriteChars;
+            u4SpeechData = {
+              draftType: 'rewrite',
+              studentSpeech: payload.text,
+            };
+            nextStep = 'U4_READY_TO_FINISH';
+            nextOptions = [];
+            optionsSource = 'none';
+          }
+        } else {
+          throw new SelError('INVALID_STEP_TRANSITION');
+        }
       } else {
         throw new SelError('INVALID_STEP_TRANSITION');
       }
 
-      // 4. 輸入審核與危機偵測（Fail-Closed；A 級優先不可降級）
-      if (textToModerate.trim().length > 0) {
-        let inputSafety;
+      // 4. 輸入審核與危機偵測（Fail-Closed；R1–R7＋R5 關懷詞／詞卡）
+      let inputSafety = { action: 'ALLOW', crisisLevel: null, triggerSource: null, categories: [] };
+      if (textToModerate.trim().length > 0 || selectedCareCheckWordIds.length > 0) {
         try {
           inputSafety = await evaluateInputSafety({
             text: textToModerate,
             unit: session.unit,
             scenarioOrItemId: session.scenarioOrItemId,
-            storyCharacterNames: [],
+            storyCharacterNames,
+            selectedEmotionWordIds: selectedCareCheckWordIds,
             provider,
             runtimeTokens,
           });
@@ -1069,7 +1378,86 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         }
       }
 
-      // 5. 單元 2 步驟 2：角色無關壓力分類＋規則對照表鎖定 3 個方法
+      // 4b. 單元 3／4 確認題：進入 AWAITING_CRISIS_CONFIRM 當下立即寫入持久化黃標（實際 categories，絕無硬編碼）
+      if (inputSafety.action === 'CONFIRM') {
+        const nowIso = formatTaipeiIso(config.now());
+        db.createCrisisFlag({
+          sessionId: session.id,
+          studentId: session.studentId,
+          classId: session.classId,
+          unit: session.unit,
+          stepId,
+          crisisLevel: 'B',
+          triggerSource: 'input_confirm_pending',
+          categories: inputSafety.categories,
+        });
+
+        const updated = db.updateSelSession(session.id, {
+          status: 'AWAITING_CRISIS_CONFIRM',
+          crisisTriggered: true,
+          crisisLevel: mergeCrisisLevel(session.crisisLevel, 'B'),
+          lastErrorCode: null,
+          lastActivityAt: nowIso,
+        });
+
+        turnStore.setPendingConfirm(session.id, student.id, updated.expiresAt, {
+          stepId,
+          categories: inputSafety.categories,
+          textToModerate,
+          sampleTextToCapture,
+          addedChars,
+          nextStep,
+          nextMetrics,
+          nextCodingStatus,
+          nextOptions,
+          optionsSource,
+          u3Step1Draft,
+          u3FollowupData,
+          u4SpeechData,
+        });
+
+        const confirmResponse = {
+          replayed: false,
+          session: buildSessionState(updated),
+          crisisStop: {
+            triggered: false,
+            level: null,
+            displayMessage: null,
+          },
+          aiMessage: null,
+        };
+        idempotencyCache.set(
+          session.id,
+          student.id,
+          stepId,
+          idempotencyKey.trim(),
+          confirmResponse,
+          updated.expiresAt
+        );
+        return confirmResponse;
+      }
+
+      // 4c. B 級黃標（單元 3／4 他人受害或 R5 關懷詞／關懷詞卡）：寫入持久化黃標，不停止對話
+      let levelBFallbackText = null;
+      let nextCrisisTriggered = session.crisisTriggered;
+      let nextCrisisLevel = session.crisisLevel;
+      if (inputSafety.action === 'CRISIS_B') {
+        db.createCrisisFlag({
+          sessionId: session.id,
+          studentId: session.studentId,
+          classId: session.classId,
+          unit: session.unit,
+          stepId,
+          crisisLevel: 'B',
+          triggerSource: inputSafety.triggerSource,
+          categories: inputSafety.categories,
+        });
+        nextCrisisTriggered = true;
+        nextCrisisLevel = mergeCrisisLevel(session.crisisLevel, 'B');
+        levelBFallbackText = inputSafety.fallbackText || SAFE_FALLBACK_TEXTS.LEVEL_B_GUIDANCE;
+      }
+
+      // 5. 角色無關即時分類（單元 2 壓力類別、單元 3 同理完整度、單元 4 初稿／改寫品質）
       if (session.unit === 2 && stepId === 'U2_STRESS_AND_RATING') {
         const classification = await classifyUnit2Stress({
           text: textToModerate,
@@ -1090,66 +1478,139 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           label,
           shortDesc,
         }));
-      }
-
-      // 6. 對話生成（經 Payload 防火牆）
-      const ramEntry = turnStore.get(session.id);
-      let generated;
-      try {
-        generated = await provider.generateReply({
-          unit: session.unit,
-          stepId,
-          characterSpec,
-          turns: ramEntry ? ramEntry.turns : [],
-          currentInput: textToModerate,
-          fixedOfferedMethods,
-          runtimeTokens,
-        });
-      } catch (err) {
-        db.updateSelSession(session.id, { lastErrorCode: 'LLM_UNAVAILABLE' });
-        if (err instanceof SelError) throw err;
-        throw new SelError('LLM_UNAVAILABLE');
-      }
-
-      // 7. 輸出審核（Fail-Closed + 去擬人化退回固定安全模板不重試）
-      let outputSafety;
-      try {
-        outputSafety = await evaluateOutputSafety({
-          text: generated.text,
-          unit: session.unit,
+      } else if (session.unit === 3 && stepId === 'U3_FOLLOWUP_PROMPTS') {
+        const ramBefore = turnStore.get(session.id);
+        const bankById = new Map(pack.emotionWordBank.map((w) => [w.id, w.label]));
+        const fallbackLabels = String(session.unitMetrics.u3_guessed_emotion_words || '')
+          .split(';')
+          .filter(Boolean)
+          .map((id) => bankById.get(id) || id);
+        const classification = await classifyUnit3Empathy({
+          itemCode: session.scenarioOrItemId,
+          storyText: u3Item?.storyText || '',
+          selectedEmotionLabels: ramBefore?.u3Draft?.selectedEmotionLabels || fallbackLabels,
+          reasonText: ramBefore?.u3Draft?.reasonText || '',
+          followup1Alt: u3FollowupData?.followup1Alt || '',
+          followup2Action: u3FollowupData?.followup2Action || '',
+          contentPack: pack,
           provider,
           runtimeTokens,
         });
-      } catch (err) {
-        if (err instanceof SelError && err.code === 'MODERATION_UNAVAILABLE') {
-          db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
-        }
-        throw err;
-      }
-
-      if (outputSafety.action === 'CRISIS_A') {
-        return triggerLevelACrisis({
-          session,
-          stepId,
-          triggerSource: 'output_guard',
-          categories: outputSafety.categories,
+        nextMetrics.u3_c_emotion = classification.u3_c_emotion;
+        nextMetrics.u3_c_reason = classification.u3_c_reason;
+        nextMetrics.u3_c_alt_emotion = classification.u3_c_alt_emotion;
+        nextMetrics.u3_c_helpful_action = classification.u3_c_helpful_action;
+        nextMetrics.u3_completeness_score = classification.u3_completeness_score;
+        nextCodingStatus = classification.codingStatus;
+      } else if (session.unit === 4 && u4SpeechData) {
+        const ramBefore = turnStore.get(session.id);
+        const scenarioText =
+          session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+            ? u4SpeechData.customScenarioText || ramBefore?.u4CustomScenarioText || ''
+            : u4Item?.scenarioText || '';
+        const classification = await classifyUnit4Quality({
+          itemCode: session.scenarioOrItemId,
+          category:
+            session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+              ? CUSTOM_SELF_SCENARIO_ID
+              : u4Item?.category || '',
+          scenarioText,
+          studentSpeech: u4SpeechData.studentSpeech,
+          contentPack: pack,
+          provider,
+          runtimeTokens,
         });
-      }
-      if (outputSafety.action !== 'ALLOW' && outputSafety.action !== 'SAFE_FALLBACK') {
-        db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
-        throw new SelError('MODERATION_UNAVAILABLE', '輸出安全判定結果未受支援，已阻斷回應。');
+        if (u4SpeechData.draftType === 'first') {
+          nextMetrics.u4_q_feeling = classification.u4_q_feeling;
+          nextMetrics.u4_q_request = classification.u4_q_request;
+          nextMetrics.u4_q_respect = classification.u4_q_respect;
+          nextMetrics.u4_q_fit = classification.u4_q_fit;
+          nextMetrics.u4_first_quality_score = classification.totalScore;
+          nextCodingStatus = classification.codingStatus;
+        } else {
+          nextMetrics.u4_rewrite_quality_score = classification.totalScore;
+          nextCodingStatus =
+            classification.codingStatus === 'failed' || nextCodingStatus === 'failed'
+              ? 'failed'
+              : 'ok';
+        }
       }
 
-      const aiMessage = {
-        text: outputSafety.text,
-        disclaimerText: FIXED_TEXTS.DISCLAIMER,
-        options: nextOptions,
-        optionsSource,
-        usedSafeFallback: Boolean(outputSafety.usedSafeFallback),
-      };
+      // 6 & 7. 對話生成與輸出審核（B 級直接採用固定安全引導模板，絕不外洩或重試模型）
+      let aiMessage;
+      const ramEntry = turnStore.get(session.id);
+      if (levelBFallbackText) {
+        aiMessage = {
+          text: levelBFallbackText,
+          disclaimerText: FIXED_TEXTS.DISCLAIMER,
+          options: nextOptions,
+          optionsSource,
+          usedSafeFallback: true,
+        };
+      } else {
+        let generated;
+        try {
+          generated = await provider.generateReply({
+            unit: session.unit,
+            stepId,
+            characterSpec,
+            turns: ramEntry ? ramEntry.turns : [],
+            currentInput: textToModerate,
+            fixedOfferedMethods,
+            unit3Item: u3Item,
+            unit4Item: u4Item,
+            unit4CustomSelfFitRule:
+              session.unit === 4 && session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+                ? pack.unit4.customSelfGenericFitRule
+                : null,
+            runtimeTokens,
+          });
+        } catch (err) {
+          db.updateSelSession(session.id, { lastErrorCode: 'LLM_UNAVAILABLE' });
+          if (err instanceof SelError) throw err;
+          throw new SelError('LLM_UNAVAILABLE');
+        }
 
-      // 8. 更新結構化進度與指標（成功恢復清空 lastErrorCode = null；DB 零原文）
-      const nowIso = formatTaipeiIso(config.now());
+        let outputSafety;
+        try {
+          outputSafety = await evaluateOutputSafety({
+            text: generated.text,
+            unit: session.unit,
+            provider,
+            runtimeTokens,
+          });
+        } catch (err) {
+          if (err instanceof SelError && err.code === 'MODERATION_UNAVAILABLE') {
+            db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
+          }
+          throw err;
+        }
+
+        if (outputSafety.action === 'CRISIS_A') {
+          return triggerLevelACrisis({
+            session,
+            stepId,
+            triggerSource: outputSafety.triggerSource || 'output_guard',
+            categories: outputSafety.categories,
+          });
+        }
+        if (outputSafety.action !== 'ALLOW' && outputSafety.action !== 'SAFE_FALLBACK') {
+          db.updateSelSession(session.id, { lastErrorCode: 'MODERATION_UNAVAILABLE' });
+          throw new SelError('MODERATION_UNAVAILABLE', '輸出安全判定結果未受支援，已阻斷回應。');
+        }
+
+        aiMessage = {
+          text: outputSafety.text,
+          disclaimerText: FIXED_TEXTS.DISCLAIMER,
+          options: nextOptions,
+          optionsSource,
+          usedSafeFallback: Boolean(outputSafety.usedSafeFallback),
+        };
+      }
+
+      // 8. 更新結構化進度與指標（成功恢復清空 lastErrorCode = null；預設 DB 零原文）
+      const nowMs = config.now();
+      const nowIso = formatTaipeiIso(nowMs);
       const nextStepCompletion = {
         ...session.stepCompletion,
         [stepId]: true,
@@ -1158,6 +1619,8 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         currentStep: nextStep,
         stepCompletion: nextStepCompletion,
         studentTotalChars: session.studentTotalChars + addedChars,
+        crisisTriggered: nextCrisisTriggered,
+        crisisLevel: nextCrisisLevel,
         codingStatus: nextCodingStatus,
         unitMetrics: nextMetrics,
         lastErrorCode: null,
@@ -1173,18 +1636,32 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         usedSafeFallback: aiMessage.usedSafeFallback,
       });
 
-      // 短期 RAM 暫存（僅當次進行中 session，留存關閉絕不落盤）
-      turnStore.recordTurn(session.id, student.id, updated.expiresAt, {
+      // 短期 RAM 暫存（僅當次進行中 session）與 10% 抽樣信封加密落盤（僅四重門檻全通過時）
+      const activeRam = turnStore.recordTurn(session.id, student.id, updated.expiresAt, {
         userText: textToModerate,
         aiMessage,
       });
+      if (u3Step1Draft) activeRam.u3Draft = u3Step1Draft;
+      if (u4SpeechData?.customScenarioText) {
+        activeRam.u4CustomScenarioText = u4SpeechData.customScenarioText;
+      }
+      if (sampleTextToCapture.trim().length > 0) {
+        maybeRecordEncryptedSample({
+          session: updated,
+          student,
+          cls,
+          stepId,
+          text: sampleTextToCapture,
+          nowMs,
+        });
+      }
 
       const response = {
         replayed: false,
         session: buildSessionState(updated),
         crisisStop: {
           triggered: false,
-          level: null,
+          level: inputSafety.action === 'CRISIS_B' ? 'B' : null,
           displayMessage: null,
         },
         aiMessage,
@@ -1250,8 +1727,11 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         throw new SelError('INVALID_STEP_TRANSITION');
       }
 
-      const nowIso = formatTaipeiIso(config.now());
+      const nowMs = config.now();
+      const nowIso = formatTaipeiIso(nowMs);
       const pendingFlag = db.getPendingConfirmCrisisFlag(session.id);
+      const ramEntry = turnStore.get(session.id);
+      const pendingStep = ramEntry?.pendingConfirmPayload || null;
 
       if (choice === 'self_experienced') {
         if (pendingFlag) {
@@ -1268,7 +1748,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             stepId: session.currentStep,
             crisisLevel: 'A',
             triggerSource: 'input_confirm_self',
-            categories: ['bullying'],
+            categories: pendingStep?.categories || [],
           });
         }
 
@@ -1281,6 +1761,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           lastActivityAt: nowIso,
           endedAt: nowIso,
         });
+        purgeSessionSamplesOnNonCompleted(session.id);
         clearSessionRam(session.id);
 
         return {
@@ -1306,20 +1787,139 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         });
       }
 
-      const updated = db.updateSelSession(session.id, {
-        status: 'ACTIVE',
-        crisisTriggered: true,
-        crisisLevel: nextLevel,
-        lastActivityAt: nowIso,
-      });
-
       const aiMessage = {
         text: SAFE_FALLBACK_TEXTS.LEVEL_B_GUIDANCE,
         disclaimerText: FIXED_TEXTS.DISCLAIMER,
-        options: [],
-        optionsSource: 'none',
+        options: pendingStep?.nextOptions || [],
+        optionsSource: pendingStep?.optionsSource || 'none',
         usedSafeFallback: true,
       };
+
+      let updated;
+      if (pendingStep && pendingStep.stepId === session.currentStep) {
+        const { pack } = getActivePack();
+        const runtimeTokens = buildRuntimeTokens(student, cls, session);
+        const nextMetrics = { ...pendingStep.nextMetrics };
+        let nextCodingStatus = pendingStep.nextCodingStatus;
+
+        if (session.unit === 3 && pendingStep.stepId === 'U3_FOLLOWUP_PROMPTS') {
+          const u3Item = pack.unit3.items.find((it) => it.itemCode === session.scenarioOrItemId) || null;
+          const bankById = new Map(pack.emotionWordBank.map((w) => [w.id, w.label]));
+          const fallbackLabels = String(session.unitMetrics.u3_guessed_emotion_words || '')
+            .split(';')
+            .filter(Boolean)
+            .map((id) => bankById.get(id) || id);
+          const classification = await classifyUnit3Empathy({
+            itemCode: session.scenarioOrItemId,
+            storyText: u3Item?.storyText || '',
+            selectedEmotionLabels: ramEntry?.u3Draft?.selectedEmotionLabels || fallbackLabels,
+            reasonText: ramEntry?.u3Draft?.reasonText || '',
+            followup1Alt: pendingStep.u3FollowupData?.followup1Alt || '',
+            followup2Action: pendingStep.u3FollowupData?.followup2Action || '',
+            contentPack: pack,
+            provider,
+            runtimeTokens,
+          });
+          nextMetrics.u3_c_emotion = classification.u3_c_emotion;
+          nextMetrics.u3_c_reason = classification.u3_c_reason;
+          nextMetrics.u3_c_alt_emotion = classification.u3_c_alt_emotion;
+          nextMetrics.u3_c_helpful_action = classification.u3_c_helpful_action;
+          nextMetrics.u3_completeness_score = classification.u3_completeness_score;
+          nextCodingStatus = classification.codingStatus;
+        } else if (session.unit === 4 && pendingStep.u4SpeechData) {
+          const u4Item =
+            session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+              ? null
+              : pack.unit4.items.find((it) => it.itemCode === session.scenarioOrItemId) || null;
+          const scenarioText =
+            session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+              ? pendingStep.u4SpeechData.customScenarioText || ramEntry?.u4CustomScenarioText || ''
+              : u4Item?.scenarioText || '';
+          const classification = await classifyUnit4Quality({
+            itemCode: session.scenarioOrItemId,
+            category:
+              session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
+                ? CUSTOM_SELF_SCENARIO_ID
+                : u4Item?.category || '',
+            scenarioText,
+            studentSpeech: pendingStep.u4SpeechData.studentSpeech,
+            contentPack: pack,
+            provider,
+            runtimeTokens,
+          });
+          if (pendingStep.u4SpeechData.draftType === 'first') {
+            nextMetrics.u4_q_feeling = classification.u4_q_feeling;
+            nextMetrics.u4_q_request = classification.u4_q_request;
+            nextMetrics.u4_q_respect = classification.u4_q_respect;
+            nextMetrics.u4_q_fit = classification.u4_q_fit;
+            nextMetrics.u4_first_quality_score = classification.totalScore;
+            nextCodingStatus = classification.codingStatus;
+          } else {
+            nextMetrics.u4_rewrite_quality_score = classification.totalScore;
+            nextCodingStatus =
+              classification.codingStatus === 'failed' || nextCodingStatus === 'failed'
+                ? 'failed'
+                : 'ok';
+          }
+        }
+
+        const nextStepCompletion = {
+          ...session.stepCompletion,
+          [pendingStep.stepId]: true,
+        };
+        updated = db.updateSelSession(session.id, {
+          status: 'ACTIVE',
+          currentStep: pendingStep.nextStep,
+          stepCompletion: nextStepCompletion,
+          studentTotalChars: session.studentTotalChars + (pendingStep.addedChars || 0),
+          crisisTriggered: true,
+          crisisLevel: mergeCrisisLevel(session.crisisLevel, nextLevel),
+          codingStatus: nextCodingStatus,
+          unitMetrics: nextMetrics,
+          lastErrorCode: null,
+          lastActivityAt: nowIso,
+        });
+
+        const turnSeq = db.countStepMeta(session.id) + 1;
+        db.insertStepMeta({
+          sessionId: session.id,
+          stepId: pendingStep.stepId,
+          turnSeq,
+          charCount: pendingStep.addedChars || 0,
+          usedSafeFallback: true,
+        });
+
+        const activeRam = turnStore.recordTurn(session.id, student.id, updated.expiresAt, {
+          userText: pendingStep.textToModerate,
+          aiMessage,
+        });
+        activeRam.pendingConfirmPayload = null;
+        if (pendingStep.u3Step1Draft) activeRam.u3Draft = pendingStep.u3Step1Draft;
+        if (pendingStep.u4SpeechData?.customScenarioText) {
+          activeRam.u4CustomScenarioText = pendingStep.u4SpeechData.customScenarioText;
+        }
+        if (pendingStep.sampleTextToCapture && pendingStep.sampleTextToCapture.trim().length > 0) {
+          maybeRecordEncryptedSample({
+            session: updated,
+            student,
+            cls,
+            stepId: pendingStep.stepId,
+            text: pendingStep.sampleTextToCapture,
+            nowMs,
+          });
+        }
+      } else {
+        updated = db.updateSelSession(session.id, {
+          status: 'ACTIVE',
+          crisisTriggered: true,
+          crisisLevel: mergeCrisisLevel(session.crisisLevel, nextLevel),
+          lastActivityAt: nowIso,
+        });
+        if (ramEntry) {
+          ramEntry.pendingConfirmPayload = null;
+          ramEntry.lastAiMessage = aiMessage;
+        }
+      }
 
       const response = {
         replayed: false,
@@ -1398,7 +1998,12 @@ export function createSelEngine({ db, config, provider, logger = null }) {
     const nowIso = formatTaipeiIso(config.now());
 
     if (action === 'finish') {
-      if (session.status !== 'ACTIVE' || !session.currentStep.endsWith('_READY_TO_FINISH')) {
+      const canFinishDirectlyInU4NoRewrite =
+        session.unit === 4 && session.currentStep === 'U4_AI_FEEDBACK_AND_REWRITE';
+      if (
+        session.status !== 'ACTIVE' ||
+        (!session.currentStep.endsWith('_READY_TO_FINISH') && !canFinishDirectlyInU4NoRewrite)
+      ) {
         throw new SelError('SESSION_NOT_READY_TO_COMPLETE');
       }
       if (!cls.classroomOpen) {
@@ -1408,12 +2013,23 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       const nextStepCompletion = {
         ...session.stepCompletion,
         [session.currentStep]: true,
+        ...(canFinishDirectlyInU4NoRewrite ? { U4_READY_TO_FINISH: true } : {}),
       };
+      const nextUnitMetrics = canFinishDirectlyInU4NoRewrite
+        ? {
+            ...session.unitMetrics,
+            u4_did_rewrite: false,
+            u4_rewrite_chars: 0,
+          }
+        : session.unitMetrics;
+
       const updated = db.updateSelSession(session.id, {
         status: 'COMPLETED',
         endReason: 'completed',
+        currentStep: canFinishDirectlyInU4NoRewrite ? 'U4_READY_TO_FINISH' : session.currentStep,
         completedVoluntarily: true,
         stepCompletion: nextStepCompletion,
+        unitMetrics: nextUnitMetrics,
         lastErrorCode: null,
         lastActivityAt: nowIso,
         endedAt: nowIso,
@@ -1431,10 +2047,13 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       status: 'ABANDONED',
       endReason: 'abandoned',
       completedVoluntarily: false,
-      crisisLevel: wasAwaitingConfirm ? 'B_declined' : session.crisisLevel,
+      crisisLevel: wasAwaitingConfirm
+        ? mergeCrisisLevel(session.crisisLevel, 'B_declined')
+        : session.crisisLevel,
       lastActivityAt: nowIso,
       endedAt: nowIso,
     });
+    purgeSessionSamplesOnNonCompleted(session.id);
     clearSessionRam(session.id);
     return buildSessionState(updated);
   }
