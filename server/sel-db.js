@@ -281,6 +281,7 @@ export function createSelDb({
       turn_seq INTEGER NOT NULL,
       char_count INTEGER NOT NULL DEFAULT 0,
       used_safe_fallback INTEGER NOT NULL DEFAULT 0 CHECK(used_safe_fallback IN (0, 1)),
+      guide_fallback INTEGER NOT NULL DEFAULT 0 CHECK(guide_fallback IN (0, 1)),
       created_at TEXT NOT NULL
     );
 
@@ -376,6 +377,10 @@ export function createSelDb({
   }
   if (!sessionCols.includes('guide_share_count')) {
     sqlite.exec('ALTER TABLE sel_sessions ADD COLUMN guide_share_count INTEGER NOT NULL DEFAULT 0 CHECK(guide_share_count IN (0, 1))');
+  }
+  const stepMetaCols = sqlite.prepare('PRAGMA table_info(sel_session_step_meta)').all().map((c) => c.name);
+  if (!stepMetaCols.includes('guide_fallback')) {
+    sqlite.exec('ALTER TABLE sel_session_step_meta ADD COLUMN guide_fallback INTEGER NOT NULL DEFAULT 0 CHECK(guide_fallback IN (0, 1))');
   }
 
   // 既有舊 DB 安全補欄：students.parent_sampling_consent
@@ -1013,15 +1018,40 @@ export function createSelDb({
       return api.getSelSessionById(sessionId);
     },
 
-    insertStepMeta({ sessionId, stepId, turnSeq, charCount = 0, usedSafeFallback = false }) {
+    insertStepMeta({ sessionId, stepId, turnSeq, charCount = 0, usedSafeFallback = false, guideFallback = false }) {
       const id = `stm_${crypto.randomUUID()}`;
       sqlite
         .prepare(
-          `INSERT INTO sel_session_step_meta (id, session_id, step_id, turn_seq, char_count, used_safe_fallback, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO sel_session_step_meta (id, session_id, step_id, turn_seq, char_count, used_safe_fallback, guide_fallback, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(id, sessionId, stepId, turnSeq, charCount, usedSafeFallback ? 1 : 0, formatTaipeiIso(now()));
+        .run(
+          id,
+          sessionId,
+          stepId,
+          turnSeq,
+          charCount,
+          usedSafeFallback ? 1 : 0,
+          guideFallback ? 1 : 0,
+          formatTaipeiIso(now())
+        );
       return id;
+    },
+
+    listStepMetaBySession(sessionId) {
+      return sqlite
+        .prepare('SELECT * FROM sel_session_step_meta WHERE session_id = ? ORDER BY turn_seq ASC')
+        .all(sessionId)
+        .map((row) => ({
+          id: row.id,
+          sessionId: row.session_id,
+          stepId: row.step_id,
+          turnSeq: row.turn_seq,
+          charCount: row.char_count,
+          usedSafeFallback: Boolean(row.used_safe_fallback),
+          guideFallback: Boolean(row.guide_fallback),
+          createdAt: row.created_at,
+        }));
     },
 
     countStepMeta(sessionId) {

@@ -29,7 +29,7 @@
 | 9 | `duration_sec` | integer | 全部 | `max(0, round((ended_at - started_at) / 1000))` | 未結束（無 `ended_at`）為 `""` | `server/sel-teacher-routes.js` 即時計算 |
 | 10 | `character_id` | enum | 全部 | `neutral` \| `gentle_listener` \| `humorous_light` \| `calm_analyst` \| `energetic_cheer` \| `curious_asker` \| `quiet_companion` | 不可空（對照組恆為 `neutral`） | `sel_sessions.character_id` |
 | 11 | `scenario_or_item_id` | string | 全部 | U1/U2 情境 ID、U3 `U3_01`..`U3_16`、U4 題碼或 `custom_self` | 不可空 | `sel_sessions.scenario_or_item_id` |
-| 12 | `step_completion_json` | JSON string | 全部 | JSON 物件，記錄各 `STEP_IDS` 完成狀態／時間戳（無自由文字） | 預設 `"{}"` | `sel_sessions.step_completion_json` |
+| 12 | `step_completion_json` | JSON string | 全部 | JSON 物件，未完成步驟為 `false`，已完成輪次為 `{ "completed": true, "guide_fallback": false \| true }`（無自由文字；相容舊資料布林 `true`） | 預設 `"{}"` | `sel_sessions.step_completion_json` |
 | 13 | `student_total_chars` | integer | 全部 | 該 session 學生各步驟自由輸入之 Unicode `L+N` 總字數（`>= 0`） | 預設 `0` | `sel_sessions.student_total_chars`（`countResearchChars()`） |
 | 14 | `completed_voluntarily` | boolean string | 全部 | `true` \| `false`（僅 `end_reason === 'completed'` 為 `true`） | 不可空 | `sel_sessions.completed_voluntarily` / `end_reason` |
 | 15 | `end_reason` | enum | 全部 | `completed` \| `time_expired` \| `crisis_stopped` \| `abandoned` \| `system_error` | 進行中 session 為 `""` | `sel_sessions.end_reason` |
@@ -72,6 +72,15 @@
 | 52 | `character_switch_count` | integer | 全部 | 同 session 每次換至不同角色加 1；首次選定及固定中性助手為 0 | 預設 `0` | `sel_sessions.character_switch_count` |
 
 v3.1 僅追加第 52 欄；原 1～51 欄名稱與順序維持不變。SQLite 啟動時安全補欄，既有 session 預設 0；同角色重選不增加。`guide_share_count` 僅存 0/1 結構化狀態，不匯出 CSV。一般流程每 session 固定分享 1 次，位於各單元第一個輸入步驟回覆的反映後、下一題前；冪等重送不重複計數。
+
+### 1.1 每輪實施忠實度欄位 `guide_fallback`（M-2 實作）
+- **意義**：標記該輪引導文字是否因 Live 模型生成未通過 `output_guard` 或 OARS 結構檢核（問句數、長度、分享規則等）而 Fail-Closed 回退為同角色確定性 OARS 骨架（`true` / `1`）。Stub 模式或 Live 模式合法輸出直接採用時為 `false` / `0`；外部模型連線失敗／逾時維持 503 Fail-Closed 不寫入完成輪次。
+- **儲存位置（雙軌同步、零自由文字、不改 CSV 52 欄結構）**：
+  1. **SQLite 輪次表 `sel_session_step_meta.guide_fallback`**（`INTEGER NOT NULL DEFAULT 0 CHECK(guide_fallback IN (0, 1))`，舊 DB 啟動自動 `ALTER TABLE ... ADD COLUMN` 安全遷移且可重複執行）。
+  2. **匯出 CSV 第 12 欄 `step_completion_json`**：每一完成輪次物件均寫入 `{ "completed": true, "guide_fallback": false | true }`（例如 `{"U1_DESCRIBE_EVENT":{"completed":true,"guide_fallback":false},...}`）。
+- **分組回退率查詢方式**：
+  - **自匯出 CSV**：依 `class_mode`（第 5 欄）或 `character_id`（第 10 欄）分組，解析每列 `step_completion_json` 中所有具物件值之輸入步驟（排除 `*_READY_TO_FINISH`），計算 `sum(guide_fallback === true) / total_input_turns`。
+  - **自 SQLite**：`SELECT ss.mode_snapshot, ss.character_id, COUNT(*) AS turns, SUM(m.guide_fallback) AS fallback_turns, ROUND(1.0 * SUM(m.guide_fallback) / COUNT(*), 4) AS fallback_rate FROM sel_session_step_meta m JOIN sel_sessions ss ON ss.id = m.session_id GROUP BY ss.mode_snapshot, ss.character_id;`
 
 Level A、Level B 固定安全模板與危機確認分支為明確安全例外，完全維持原判定、旗標、模板及分類呼叫；若佔用分享輪，不補發分享。明確拒絕表達可直接收尾，不追問。反映與摘要只用當次 RAM，FREE_TEXT_RETENTION=false 時不寫 DB、CSV、log；程序重啟或 RAM 到期不復原原文。後測兩題由研究者於紙本或表單施測，系統不實作。
 

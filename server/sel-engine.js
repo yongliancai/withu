@@ -20,7 +20,7 @@ import {
   classifyUnit4Quality,
 } from './sel-classifier.js';
 import { encryptMaskedSample, maskSensitiveText } from './sel-provider.js';
-import { makeGuidance, isExplicitDecline } from './sel-guidance.js';
+import { makeGuidance, isExplicitDecline, getOpeningPrompt } from './sel-guidance.js';
 
 const TERMINAL_SET = new Set(TERMINAL_SESSION_STATUSES);
 const SYSTEM_ERROR_CODES = new Set(['MODERATION_UNAVAILABLE', 'LLM_UNAVAILABLE', 'INTERNAL_ERROR']);
@@ -395,7 +395,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       : Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
 
     const completedSteps = Object.entries(session.stepCompletion || {})
-      .filter(([, done]) => done === true)
+      .filter(([, entry]) => entry === true || (entry && typeof entry === 'object' && entry.completed === true))
       .map(([stepId]) => stepId);
 
     const ramEntry = isTerminalStatus(session.status) ? null : turnStore.get(session.id);
@@ -403,6 +403,10 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       title: 'SEL 練習步驟',
       promptText: '請繼續完成目前步驟。',
     };
+    const styledOpeningPrompt = getOpeningPrompt({
+      stepId: session.currentStep,
+      characterId: session.characterId,
+    });
 
     const pendingCrisisConfirm =
       session.status === 'AWAITING_CRISIS_CONFIRM'
@@ -436,7 +440,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       pendingCrisisConfirm,
       currentPrompt: {
         title: staticPrompt.title,
-        promptText: staticPrompt.promptText,
+        promptText: styledOpeningPrompt || staticPrompt.promptText,
         aiMessage: ramEntry ? ramEntry.lastAiMessage : null,
         inMemoryHistoryAvailable: Boolean(ramEntry),
       },
@@ -1017,28 +1021,138 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       let u3FollowupData = null;
       let u4SpeechData = null;
 
-      const freeTextFields = ['text', 'reasonText', 'followup1Text', 'followup2Text', 'altEmotionText', 'helpfulActionText', 'customScenarioText'];
-      const declined = freeTextFields.some((key) => isExplicitDecline(payload[key]));
-      if (declined) {
-        // Explicit refusal ends the exercise without asking the same or another question.
-        // The unchanged input-safety pipeline below still evaluates all supplied words.
-        textToModerate = freeTextFields.map((key) => payload[key]).filter((v) => typeof v === 'string').join('\n');
-        if (session.unit === 1) selectedCareCheckWordIds = payload.selectedEmotionWordIds || [];
-        // Preserve the existing quality-classifier inputs for refusal text too.
-        if (session.unit === 3 && stepId === 'U3_FOLLOWUP_PROMPTS') {
-          u3FollowupData = {
-            followup1Alt: payload.followup1Text ?? payload.altEmotionText ?? payload.text ?? '',
-            followup2Action: payload.followup2Text ?? payload.helpfulActionText ?? payload.text ?? '',
-          };
+      if (stepId.endsWith('_READY_TO_FINISH')) {
+        throw new SelError('INVALID_STEP_TRANSITION');
+      }
+
+      // S-5 順序防護：先驗證所有已提供欄位之格式與長度上限，再進入輸入安全審核（Section 4），非危機後才進入拒絕分流
+      const freeTextFields = ['text', 'reasonText', 'followup1Text', 'followup2Text', 'altEmotionText', 'helpfulActionText'];
+      if (payload.explicitDecline !== undefined && typeof payload.explicitDecline !== 'boolean') {
+        throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.explicitDecline' });
+      }
+      for (const key of freeTextFields) {
+        if (payload[key] !== undefined) {
+          if (typeof payload[key] !== 'string' || payload[key].length > 2000) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: `payload.${key}` });
+          }
         }
-        if (session.unit === 4 && (stepId === 'U4_FIRST_DRAFT' || payload.didRewrite !== false)) {
-          u4SpeechData = { draftType: stepId === 'U4_FIRST_DRAFT' ? 'first' : 'rewrite',
-            studentSpeech: payload.text || '',
-            customScenarioText: session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID ? payload.customScenarioText || '' : '',
-          };
+      }
+      if (payload.customScenarioText !== undefined) {
+        if (typeof payload.customScenarioText !== 'string' || payload.customScenarioText.length > 500) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.customScenarioText' });
+        }
+      }
+      if (payload.selfWrittenCards !== undefined) {
+        if (!Array.isArray(payload.selfWrittenCards) || payload.selfWrittenCards.length > 20) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.selfWrittenCards' });
+        }
+        for (const card of payload.selfWrittenCards) {
+          if (typeof card !== 'string' || card.length > 200) {
+            throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.selfWrittenCards' });
+          }
+        }
+      }
+      if (payload.bodyFeelingIds !== undefined) {
+        if (!Array.isArray(payload.bodyFeelingIds)) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.bodyFeelingIds' });
+        }
+        const validBodyIds = new Set(pack.unit1.bodyFeelings.map((b) => b.id));
+        for (const id of payload.bodyFeelingIds) {
+          if (typeof id !== 'string' || !validBodyIds.has(id)) {
+            throw new SelError('INVALID_CONTENT_ITEM', undefined, { field: 'payload.bodyFeelingIds' });
+          }
+        }
+      }
+      if (payload.selectedEmotionWordIds !== undefined) {
+        if (!Array.isArray(payload.selectedEmotionWordIds)) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.selectedEmotionWordIds' });
+        }
+        const validWordIds = new Set(pack.emotionWordBank.map((w) => w.id));
+        for (const id of payload.selectedEmotionWordIds) {
+          if (typeof id !== 'string' || !validWordIds.has(id)) {
+            throw new SelError('INVALID_CONTENT_ITEM', undefined, { field: 'payload.selectedEmotionWordIds' });
+          }
+        }
+        if (session.unit === 3 && new Set(payload.selectedEmotionWordIds).size > UNIT3_MAX_EMOTION_CARDS) {
+          throw new SelError('INVALID_CONTENT_ITEM', '最多只能選 5 個情緒詞卡。', {
+            field: 'payload.selectedEmotionWordIds',
+            max: UNIT3_MAX_EMOTION_CARDS,
+          });
+        }
+      }
+      if (payload.intensity !== undefined) {
+        const iv = Number(payload.intensity);
+        if (!Number.isInteger(iv) || iv < 1 || iv > 5) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.intensity' });
+        }
+      }
+      if (payload.stressIntensity !== undefined) {
+        const sv = Number(payload.stressIntensity);
+        if (!Number.isInteger(sv) || sv < 1 || sv > 5) {
+          throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.stressIntensity' });
+        }
+      }
+      if (payload.direction !== undefined && payload.direction !== 'approach' && payload.direction !== 'avoid') {
+        throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.direction' });
+      }
+      if (payload.priorMethodId !== undefined) {
+        const validMethodIds = new Set(pack.unit2.copingMethods.map((m) => m.id));
+        if (
+          typeof payload.priorMethodId !== 'string' ||
+          (payload.priorMethodId !== PRIOR_FIRST_TIME_NONE && !validMethodIds.has(payload.priorMethodId))
+        ) {
+          throw new SelError('INVALID_CONTENT_ITEM', undefined, { field: 'payload.priorMethodId' });
+        }
+      }
+      if (payload.triedPriorMethod !== undefined && !['yes', 'no', 'first_time'].includes(payload.triedPriorMethod)) {
+        throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.triedPriorMethod' });
+      }
+      if (payload.priorOutcome !== undefined && !['helped', 'a_little', 'not_helped', 'na'].includes(payload.priorOutcome)) {
+        throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.priorOutcome' });
+      }
+      if (payload.chosenCopingMethodId !== undefined && typeof payload.chosenCopingMethodId !== 'string') {
+        throw new SelError('INVALID_CONTENT_ITEM', undefined, { field: 'payload.chosenCopingMethodId' });
+      }
+      if (payload.didRewrite !== undefined && typeof payload.didRewrite !== 'boolean') {
+        throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.didRewrite' });
+      }
+
+      const allTextFieldsForDecline = [...freeTextFields, 'customScenarioText'];
+      const structuredDecline = payload.explicitDecline === true;
+      const textDecline = allTextFieldsForDecline.some((key) => isExplicitDecline(payload[key]));
+      const isRefusalCandidate = structuredDecline || textDecline;
+      if (isRefusalCandidate) {
+        // Refusal candidate still passes ALL supplied words & care cards into unchanged Section 4 input safety.
+        // Final refusal branching happens ONLY after Section 4 confirms non-crisis.
+        const textParts = allTextFieldsForDecline
+          .map((key) => payload[key])
+          .filter((v) => typeof v === 'string' && v.trim().length > 0);
+        if (Array.isArray(payload.selfWrittenCards) && payload.selfWrittenCards.length > 0) {
+          textParts.push(payload.selfWrittenCards.map((c) => c.trim()).filter(Boolean).join(' '));
+        }
+        textToModerate = textParts.join('\n');
+        if ((session.unit === 1 || session.unit === 2) && Array.isArray(payload.selectedEmotionWordIds)) {
+          selectedCareCheckWordIds = Array.from(new Set(payload.selectedEmotionWordIds));
+        }
+        if (!structuredDecline) {
+          if (session.unit === 3 && stepId === 'U3_FOLLOWUP_PROMPTS') {
+            u3FollowupData = {
+              followup1Alt: payload.followup1Text ?? payload.altEmotionText ?? payload.text ?? '',
+              followup2Action: payload.followup2Text ?? payload.helpfulActionText ?? payload.text ?? '',
+            };
+          }
+          if (session.unit === 4 && (stepId === 'U4_FIRST_DRAFT' || payload.didRewrite !== false)) {
+            u4SpeechData = {
+              draftType: stepId === 'U4_FIRST_DRAFT' ? 'first' : 'rewrite',
+              studentSpeech: payload.text || '',
+              customScenarioText: session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID ? payload.customScenarioText || '' : '',
+            };
+          }
         }
         addedChars = countResearchChars(textToModerate);
-        nextStep = UNIT_STEPS[session.unit].at(-1);
+        const unitSteps = UNIT_STEPS[session.unit];
+        const curIdx = unitSteps.indexOf(stepId);
+        nextStep = curIdx >= 0 && curIdx + 1 < unitSteps.length ? unitSteps[curIdx + 1] : unitSteps.at(-1);
       } else if (session.unit === 1) {
         if (stepId === 'U1_DESCRIBE_EVENT') {
           if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2000) {
@@ -1576,25 +1690,36 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       }
 
       // 6 & 7. 對話生成與輸出審核（B 級直接採用固定安全引導模板，絕不外洩或重試模型）
+      // 順序防護：僅在通過輸入格式／長度驗證與 Section 4 危機偵測（非 A／非確認題／非 B）後才進入拒絕分流
+      const declined = !levelBFallbackText && isRefusalCandidate;
+      if (declined) {
+        nextStep = UNIT_STEPS[session.unit].at(-1);
+        nextOptions = [];
+        optionsSource = 'none';
+      }
+
       let aiMessage;
       const ramEntry = turnStore.get(session.id);
-      const selectedLabels = [
-        ...(payload.bodyFeelingIds || []).map((id) => pack.unit1.bodyFeelings.find((b) => b.id === id)?.label),
-        ...(payload.selectedEmotionWordIds || []).map((id) => pack.emotionWordBank.find((w) => w.id === id)?.label),
-        ...(payload.intensity ? [`強度 ${payload.intensity} 分，${payload.direction === 'approach' ? '靠近' : '避開'}`] : []),
-        ...(payload.chosenCopingMethodId ? [pack.unit2.copingMethods.find((m) => m.id === payload.chosenCopingMethodId)?.label] : []),
-        ...(payload.priorMethodId === PRIOR_FIRST_TIME_NONE ? ['第一次使用'] : []),
-        ...(payload.priorMethodId && payload.priorMethodId !== PRIOR_FIRST_TIME_NONE ? [
-          pack.unit2.copingMethods.find((m) => m.id === payload.priorMethodId)?.label,
-          { yes: '有試過', no: '還沒試過', first_time: '第一次使用' }[payload.triedPriorMethod],
-          { helped: '有幫助', a_little: '有一點幫助', not_helped: '沒有幫助', na: '尚無結果' }[payload.priorOutcome],
-        ] : []),
-        ...(payload.didRewrite === false ? ['這次不改寫'] : []),
-      ].filter(Boolean);
+      const selectedLabels = declined
+        ? []
+        : [
+            ...(payload.bodyFeelingIds || []).map((id) => pack.unit1.bodyFeelings.find((b) => b.id === id)?.label),
+            ...(payload.selectedEmotionWordIds || []).map((id) => pack.emotionWordBank.find((w) => w.id === id)?.label),
+            ...(payload.intensity ? [`強度 ${payload.intensity} 分，${payload.direction === 'approach' ? '靠近' : '避開'}`] : []),
+            ...(payload.chosenCopingMethodId ? [pack.unit2.copingMethods.find((m) => m.id === payload.chosenCopingMethodId)?.label] : []),
+            ...(payload.priorMethodId === PRIOR_FIRST_TIME_NONE ? ['第一次使用'] : []),
+            ...(payload.priorMethodId && payload.priorMethodId !== PRIOR_FIRST_TIME_NONE ? [
+              pack.unit2.copingMethods.find((m) => m.id === payload.priorMethodId)?.label,
+              { yes: '有試過', no: '還沒試過', first_time: '第一次使用' }[payload.triedPriorMethod],
+              { helped: '有幫助', a_little: '有一點幫助', not_helped: '沒有幫助', na: '尚無結果' }[payload.priorOutcome],
+            ] : []),
+            ...(payload.didRewrite === false ? ['這次不改寫'] : []),
+          ].filter(Boolean);
       const guidance = makeGuidance({
         unit: session.unit, stepId, characterId: session.characterId,
         shareCount: session.guideShareCount, declined,
-        currentWords: [textToModerate, ...selectedLabels].filter(Boolean).join('，'),
+        currentText: textToModerate,
+        currentSelections: selectedLabels,
         // Safety-branch words must never be quoted into later normal guidance.
         priorWords: ramEntry?.guidanceWords || [],
         methods: fixedOfferedMethods || [], feedback: u4Item?.rubricPoints || [],
@@ -1606,6 +1731,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           options: nextOptions,
           optionsSource,
           usedSafeFallback: true,
+          guideFallback: false,
         };
       } else {
         let generated;
@@ -1667,6 +1793,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           options: nextOptions,
           optionsSource,
           usedSafeFallback: Boolean(outputSafety.usedSafeFallback),
+          guideFallback: Boolean(outputSafety.guideFallback),
         };
       }
 
@@ -1675,11 +1802,20 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       const nowIso = formatTaipeiIso(nowMs);
       const nextStepCompletion = {
         ...session.stepCompletion,
-        [stepId]: true,
+        [stepId]: {
+          completed: true,
+          guide_fallback: Boolean(aiMessage.guideFallback),
+        },
       };
+      const deliveredShare =
+        !levelBFallbackText &&
+        !declined &&
+        Boolean(guidance.shareText) &&
+        aiMessage.text !== SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE &&
+        aiMessage.text !== SAFE_FALLBACK_TEXTS.UNIT3_NO_ROLEPLAY_FALLBACK;
       const updated = db.updateSelSession(session.id, {
         currentStep: nextStep,
-        guideShareCount: session.guideShareCount + (!levelBFallbackText && aiMessage.text === guidance.text && guidance.shareText ? 1 : 0),
+        guideShareCount: session.guideShareCount + (deliveredShare ? 1 : 0),
         stepCompletion: nextStepCompletion,
         studentTotalChars: session.studentTotalChars + addedChars,
         crisisTriggered: nextCrisisTriggered,
@@ -1697,6 +1833,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         turnSeq,
         charCount: addedChars,
         usedSafeFallback: aiMessage.usedSafeFallback,
+        guideFallback: Boolean(aiMessage.guideFallback),
       });
 
       // 短期 RAM 暫存（僅當次進行中 session）與 10% 抽樣信封加密落盤（僅四重門檻全通過時）
@@ -1705,7 +1842,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         aiMessage,
       });
       if (!levelBFallbackText && !declined) {
-        activeRam.guidanceWords.push([textToModerate, ...selectedLabels].filter(Boolean).join('，'));
+        activeRam.guidanceWords.push({ text: textToModerate, selections: selectedLabels });
       }
       if (u3Step1Draft) activeRam.u3Draft = u3Step1Draft;
       if (u4SpeechData?.customScenarioText) {
@@ -2078,8 +2215,8 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       }
       const nextStepCompletion = {
         ...session.stepCompletion,
-        [session.currentStep]: true,
-        ...(canFinishDirectlyInU4NoRewrite ? { U4_READY_TO_FINISH: true } : {}),
+        [session.currentStep]: { completed: true, guide_fallback: false },
+        ...(canFinishDirectlyInU4NoRewrite ? { U4_READY_TO_FINISH: { completed: true, guide_fallback: false } } : {}),
       };
       const nextUnitMetrics = canFinishDirectlyInU4NoRewrite
         ? {
@@ -2094,7 +2231,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       const closingRam = turnStore.get(session.id);
       const closingText = session.crisisTriggered ? null : canFinishDirectlyInU4NoRewrite
         ? makeGuidance({ unit: 4, stepId: 'U4_AI_FEEDBACK_AND_REWRITE', characterId: session.characterId,
-            currentWords: '這次不改寫', priorWords: closingRam?.guidanceWords || [] }).text
+            currentText: '', currentSelections: ['這次不改寫'], priorWords: closingRam?.guidanceWords || [] }).text
         : closingRam?.lastAiMessage?.text || null;
 
       const updated = db.updateSelSession(session.id, {

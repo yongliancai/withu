@@ -477,6 +477,16 @@ textarea {
 
 .energy-heading { grid-column: 1 / -1; margin: 12px 0 0; color: var(--text); }
 
+.decline-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.btn-decline {
+  border-style: dashed;
+}
+
 .character-card {
   display: flex;
   flex-direction: column;

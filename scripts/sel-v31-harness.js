@@ -4,6 +4,7 @@ import net from 'node:net';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import { CSV_HEADERS } from '../shared/sel-contract.js';
+import { hasReflectionMarker } from '../server/sel-guidance.js';
 
 export async function startHarness(options = {}) {
   const probe = net.createServer();
@@ -70,37 +71,49 @@ export function parseCsv(text) {
   return rows;
 }
 
-export async function runJourney(ctx, mode, unit, { decline = false, firstText = '今天比賽失望又難過，胸口很悶', switchRole = false, canaryPrefix = '' } = {}) {
+export async function runJourney(ctx, mode, unit, {
+  decline = false,
+  explicitDecline = false,
+  declineText = '不想說',
+  characterId = null,
+  firstText = '今天比賽失望又難過，胸口很悶',
+  switchRole = false,
+  canaryPrefix = '',
+} = {}) {
   const seeded = ctx.seed(mode, unit), cookie = await ctx.login(seeded);
   const me = (await ctx.req('GET', '/api/sel/me', null, cookie)).json;
   const scenario = me.unitConfig.scenarios[0];
-  const created = await ctx.req('POST', '/api/sel/sessions', { characterId: mode === 'character_choice' ? 'gentle_listener' : 'neutral',
+  const chosenCharId = mode === 'character_choice' ? (characterId || 'gentle_listener') : 'neutral';
+  const created = await ctx.req('POST', '/api/sel/sessions', { characterId: chosenCharId,
     scenarioId: scenario.id, clientConfigVersion: me.configVersion }, cookie);
   assert.equal(created.status, 201);
   let session = created.json.session;
   const id = session.sessionId;
   const transcript = [{ step: session.currentStep, role: 'assistant', text: session.currentPrompt.promptText }];
   const opening = session.currentPrompt.promptText;
-  const structure = [{ questions: (opening.match(/[？?]/gu) || []).length, reflection: opening.startsWith('你說'), shares: (opening.match(/換成是我/gu) || []).length }];
+  const structure = [{ questions: (opening.match(/[？?]/gu) || []).length, reflection: hasReflectionMarker(opening), shares: (opening.match(/換成是我/gu) || []).length }];
   assert.equal(structure[0].questions, 1); assert.doesNotMatch(opening, /嗎/u);
   const pack = ctx.instance.engine.getActivePack().pack;
   let first = true;
   const messages = [];
+  const isDeclining = decline || explicitDecline;
   while (!session.currentStep.endsWith('_READY_TO_FINISH')) {
     const stepId = session.currentStep;
-    const payload = decline && first ? { text: '不想說' } : {
-      U1_DESCRIBE_EVENT: { text: canaryPrefix + firstText },
-      U1_BODY_FEELING: { bodyFeelingIds: [pack.unit1.bodyFeelings[0].id], text: '胸口很悶' },
-      U1_INTENSITY_DIRECTION: { intensity: 3, direction: 'avoid' },
-      U1_SELECT_EMOTION_WORDS: { selectedEmotionWordIds: ['E011'], selfWrittenCards: [] },
-      U2_PRIOR_CHECKIN: { priorMethodId: 'first_time_none', triedPriorMethod: 'first_time', priorOutcome: 'na', text: canaryPrefix + '第一次使用' },
-      U2_STRESS_AND_RATING: { text: firstText, stressIntensity: 3 },
-      U2_CHOOSE_COPING: { chosenCopingMethodId: ctx.instance.db.getSelSessionById(id).unitMetrics.u2_offered_method_ids?.split(';')[0], text: '想試試這個方法' },
-      U3_GUESS_FEELING_REASON: { selectedEmotionWordIds: ['E011'], reasonText: canaryPrefix + '他沒有完成比賽，所以覺得難過' },
-      U3_FOLLOWUP_PROMPTS: { followup1Text: '也可能失望', followup2Text: '希望同學一起練習' },
-      U4_FIRST_DRAFT: { text: canaryPrefix + '我覺得很難過，希望下次能一起玩，謝謝' },
-      U4_AI_FEEDBACK_AND_REWRITE: { didRewrite: true, text: '我想一起練習，下次可以先約好時間，謝謝' },
-    }[stepId];
+    const payload = isDeclining && first
+      ? (explicitDecline ? { explicitDecline: true } : { text: declineText })
+      : {
+          U1_DESCRIBE_EVENT: { text: canaryPrefix + firstText },
+          U1_BODY_FEELING: { bodyFeelingIds: [pack.unit1.bodyFeelings[0].id], text: '胸口很悶' },
+          U1_INTENSITY_DIRECTION: { intensity: 3, direction: 'avoid' },
+          U1_SELECT_EMOTION_WORDS: { selectedEmotionWordIds: ['E011'], selfWrittenCards: [] },
+          U2_PRIOR_CHECKIN: { priorMethodId: 'first_time_none', triedPriorMethod: 'first_time', priorOutcome: 'na', text: canaryPrefix + '之前還沒試過這些方法' },
+          U2_STRESS_AND_RATING: { text: firstText, stressIntensity: 3 },
+          U2_CHOOSE_COPING: { chosenCopingMethodId: ctx.instance.db.getSelSessionById(id).unitMetrics.u2_offered_method_ids?.split(';')[0], text: '想試試這個方法' },
+          U3_GUESS_FEELING_REASON: { selectedEmotionWordIds: ['E011'], reasonText: canaryPrefix + '他沒有完成比賽，所以覺得難過' },
+          U3_FOLLOWUP_PROMPTS: { followup1Text: '也可能失望', followup2Text: '希望同學一起練習' },
+          U4_FIRST_DRAFT: { text: canaryPrefix + '我覺得很難過，希望下次能一起玩，謝謝' },
+          U4_AI_FEEDBACK_AND_REWRITE: { didRewrite: true, text: '我想一起練習，下次可以先約好時間，謝謝' },
+        }[stepId];
     transcript.push({ step: stepId, role: 'child', text: JSON.stringify(payload) });
     const key = `v31-${stepId}`;
     const r = await ctx.req('POST', `/api/sel/sessions/${id}/step`, { stepId, payload }, cookie, key);
@@ -110,10 +123,10 @@ export async function runJourney(ctx, mode, unit, { decline = false, firstText =
     session = r.json.session;
     const text = r.json.aiMessage.text; messages.push(text);
     transcript.push({ step: stepId, role: 'assistant', text });
-    structure.push({ questions: (text.match(/[？?]/gu) || []).length, reflection: text.startsWith('你說'), shares: (text.match(/換成是我/gu) || []).length });
+    structure.push({ questions: (text.match(/[？?]/gu) || []).length, reflection: hasReflectionMarker(text), shares: (text.match(/換成是我/gu) || []).length });
     if (first && switchRole) {
-      for (const characterId of ['calm_analyst', 'calm_analyst', 'energetic_cheer']) {
-        const sw = await ctx.req('PATCH', `/api/sel/sessions/${id}/character`, { characterId }, cookie);
+      for (const nextCharId of ['calm_analyst', 'calm_analyst', 'energetic_cheer']) {
+        const sw = await ctx.req('PATCH', `/api/sel/sessions/${id}/character`, { characterId: nextCharId }, cookie);
         assert.equal(sw.status, 200); session = sw.json.session;
       }
     }
@@ -123,7 +136,7 @@ export async function runJourney(ctx, mode, unit, { decline = false, firstText =
   assert.equal(done.status, 200); assert.equal(done.json.session.status, 'COMPLETED');
   const stored = ctx.instance.db.getSelSessionById(id);
   assert.equal(stored.characterSwitchCount, switchRole ? 2 : 0);
-  assert.equal(stored.guideShareCount, decline ? 0 : 1);
+  assert.equal(stored.guideShareCount, isDeclining ? 0 : 1);
   assert.equal(ctx.instance.engine.turnStore.has(id), false);
-  return { mode, unit, id, scenario, transcript, structure, messages, stored };
+  return { mode, unit, characterId: chosenCharId, id, scenario, transcript, structure, messages, stored };
 }

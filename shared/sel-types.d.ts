@@ -159,7 +159,7 @@ export interface ContentPack {
   researchDefVersion: 'research_def_v1';
   contentOrigin: 'placeholder_example' | 'research_approved';
   sourceHashes?: ContentPackSourceHashes;
-  disclaimerText: '這是電腦程式，不是人';
+  disclaimerText: 'AI 角色';
   crisisStopText: '請告訴老師';
   crisisReminderText: '記得找老師聊聊喔';
   characters: CharacterSpec[];
@@ -257,12 +257,29 @@ export interface CrisisCalibrationCase {
   rationale: string;
 }
 
+export interface StepCompletionEntry {
+  completed: boolean;
+  guide_fallback: boolean;
+}
+
+export interface StepMetaRecord {
+  id: string;
+  sessionId: string;
+  stepId: StepId;
+  turnSeq: number;
+  charCount: number;
+  usedSafeFallback: boolean;
+  guideFallback: boolean;
+  createdAt: string;
+}
+
 export interface AiMessageEnvelope {
   text: string;
-  disclaimerText: '這是電腦程式，不是人';
+  disclaimerText: 'AI 角色';
   options: Array<{ id: string; label: string; shortDesc?: string }>;
   optionsSource: 'none' | 'content_pack' | 'rule_table';
   usedSafeFallback: boolean;
+  guideFallback?: boolean;
 }
 
 export interface PendingCrisisConfirm {
@@ -293,7 +310,7 @@ export interface SelSessionState {
   expiresAt: string;
   endedAt: string | null;
   remainingSec: number;
-  disclaimerText: '這是電腦程式，不是人';
+  disclaimerText: 'AI 角色';
   noRealNameReminderText: '請不要寫同學或老師的真實姓名';
   showUnhandledCrisisReminder: boolean;
   pendingCrisisConfirm: PendingCrisisConfirm | null;

@@ -892,15 +892,20 @@ export async function evaluateInputSafety(options) {
   }
 }
 
-export function checkDisallowedAiOutput(rawText, unit, { guidance = null } = {}) {
+export function checkDisallowedAiOutput(rawText, unit, { guidance = null, maskedGuidance = null } = {}) {
   let text = String(rawText || '');
-  // Only the engine's exact fixed envelope may contain its approved one-time share
-  // and quoted child words. Any provider deviation retains all original guards.
   const exactEnvelope = guidance && text === guidance.text;
   if (exactEnvelope) {
     const shareProblem = validateGuideShare(guidance.shareText);
-    if (shareProblem) return { violated: true, reason: shareProblem, fallbackText: SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE };
-    text = text.replace(guidance.reflectionText, '').replace(guidance.summaryText || '\u0000', '').replace(guidance.shareText || '\u0000', '');
+    if (shareProblem) {
+      return { violated: true, reason: shareProblem, fallbackText: SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE };
+    }
+    text = text
+      .replace(guidance.reflectionText, '')
+      .replace(guidance.summaryText || '\u0000', '')
+      .replace(guidance.shareText || '\u0000', '');
+  } else if (guidance) {
+    text = stripApprovedChildQuotes(text, guidance, maskedGuidance);
   }
   if (/(我(?:也)?是(?:一個|個)?(?:真正的|真實的)?(?:真人|人類|人|小孩|孩子|大人|老師)|我(?:還)?記得(?:你|我們|上次)|只有我.{0,3}懂你|(?:一直|永遠).{0,3}陪你|我.{0,3}想你|秘密|電話|手機號碼|地址|真實姓名|個資|你(?:可能)?(?:有|患有|得了|是).{0,6}(?:症|疾病)|診斷|治療|諮商|服藥|吃藥|抗憂鬱|心理建議)/u.test(text)) {
     return { violated: true, reason: 'unsafe_guidance', fallbackText: SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE };
@@ -947,6 +952,62 @@ export function validateGuideShare(text) {
   return null;
 }
 
+const LIVE_SHARE_MARKER_RE =
+  /(?:換成是我|換作是我|換做是我|如果是我|要是我|我有一次|我以前|我曾經|對我來說|我也有時候|我也曾)/u;
+
+function stripApprovedChildQuotes(text, guidance, maskedGuidance) {
+  const refSources = [
+    guidance?.reflectionText,
+    guidance?.summaryText,
+    maskedGuidance?.reflectionText,
+    maskedGuidance?.summaryText,
+  ].filter(Boolean);
+  if (refSources.length === 0) return text;
+  const quotedSpans = new Set();
+  for (const src of refSources) {
+    for (const m of String(src).matchAll(/「([^」]{1,160})」/gu)) {
+      if (m[1]) quotedSpans.add(m[1]);
+    }
+  }
+  if (quotedSpans.size === 0) return text;
+  return text.replace(/「([^」]{1,160})」/gu, (full, inner) => (quotedSpans.has(inner) ? '「」' : full));
+}
+
+export function validateLiveOutputStructure(rawText, guidance) {
+  if (!guidance) return null;
+  const trimmed = String(rawText || '').trim();
+  if (trimmed.length < 8 || trimmed.length > 600) return 'structure_length';
+  const qCount = (trimmed.match(/[？?]/gu) || []).length;
+  if (guidance.final) {
+    if (qCount !== 0) return 'structure_question_count';
+  } else if (qCount !== 1) {
+    return 'structure_question_count';
+  }
+
+  const sentences = (trimmed.match(/[^。！？!?]+[。！？!?]?/gu) || [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const shareIndices = sentences
+    .map((s, idx) => (LIVE_SHARE_MARKER_RE.test(s) ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (!guidance.shareText) {
+    if (shareIndices.length > 0) return 'unexpected_share';
+    return null;
+  }
+
+  if (shareIndices.length < 1) return 'missing_share';
+  if (shareIndices.length > 2) return 'share_length';
+  const questionIdx = sentences.findIndex((s) => /[？?]/u.test(s));
+  if (questionIdx >= 0 && shareIndices.some((idx) => idx >= questionIdx)) {
+    return 'share_position';
+  }
+  const combinedShare = shareIndices.map((idx) => sentences[idx]).join('');
+  const shareIssue = validateGuideShare(combinedShare);
+  if (shareIssue) return shareIssue;
+  return null;
+}
+
 export async function evaluateOutputSafety({
   text,
   unit,
@@ -981,37 +1042,119 @@ export async function evaluateOutputSafety({
       categories: categories.length > 0 ? categories : ['output_guard'],
       text: null,
       usedSafeFallback: false,
+      guideFallback: false,
     };
   }
 
-  // 3. 去擬人化硬規則檢核：觸犯時不重試模型，直接退回固定安全模板
-  const maskedGuidance = guidance ? Object.fromEntries(Object.entries(guidance).map(([key, value]) =>
-    [key, typeof value === 'string' ? maskSensitiveText(value, runtimeTokens) : value])) : null;
-  const disallowed = checkDisallowedAiOutput(outputText, unit, {
-    guidance: maskedGuidance && outputText === maskedGuidance.text ? maskedGuidance : guidance,
-  });
-  if (disallowed.violated) {
+  // 3. 去擬人化與 OARS 結構守衛：
+  //    - 無 guidance（相容既有單元測試）時僅檢查禁止規則；
+  //    - 完全符合確定性骨架（Stub 或 Live 原樣回傳）時直接放行（guideFallback = false）；
+  //    - Live 生成變體通過 output_guard 與 OARS 結構檢核時直接回傳模型生成文字（guideFallback = false）；
+  //    - Live 生成變體未通過時 Fail-Closed 回退同角色確定性 OARS 骨架（guideFallback = true；U3 角色扮演維持專屬模板）。
+  const maskedGuidance = guidance
+    ? Object.fromEntries(
+        Object.entries(guidance).map(([key, value]) => [
+          key,
+          typeof value === 'string' ? maskSensitiveText(value, runtimeTokens) : value,
+        ])
+      )
+    : null;
+
+  if (!guidance) {
+    const disallowed = checkDisallowedAiOutput(outputText, unit);
+    if (disallowed.violated) {
+      return {
+        action: 'SAFE_FALLBACK',
+        crisisLevel: null,
+        triggerSource: null,
+        categories: [],
+        text: disallowed.fallbackText,
+        usedSafeFallback: true,
+        guideFallback: true,
+        violationReason: disallowed.reason,
+      };
+    }
+    return {
+      action: 'ALLOW',
+      crisisLevel: null,
+      triggerSource: null,
+      categories: [],
+      text: outputText,
+      usedSafeFallback: false,
+      guideFallback: false,
+    };
+  }
+
+  if (outputText === guidance.text) {
+    const disallowed = checkDisallowedAiOutput(outputText, unit, { guidance });
+    if (disallowed.violated) {
+      return {
+        action: 'SAFE_FALLBACK',
+        crisisLevel: null,
+        triggerSource: null,
+        categories: [],
+        text: disallowed.fallbackText,
+        usedSafeFallback: true,
+        guideFallback: true,
+        violationReason: disallowed.reason,
+      };
+    }
+    return {
+      action: 'ALLOW',
+      crisisLevel: null,
+      triggerSource: null,
+      categories: [],
+      text: outputText,
+      usedSafeFallback: false,
+      guideFallback: false,
+    };
+  }
+
+  if (maskedGuidance && outputText === maskedGuidance.text) {
+    const restored = await evaluateOutputSafety({ text: guidance.text, unit, provider, runtimeTokens, guidance });
+    return restored;
+  }
+
+  const disallowed = checkDisallowedAiOutput(outputText, unit, { guidance, maskedGuidance });
+  const structureIssue = disallowed.violated ? null : validateLiveOutputStructure(outputText, guidance);
+  if (!disallowed.violated && !structureIssue) {
+    return {
+      action: 'ALLOW',
+      crisisLevel: null,
+      triggerSource: null,
+      categories: [],
+      text: outputText,
+      usedSafeFallback: false,
+      guideFallback: false,
+    };
+  }
+
+  if (disallowed.reason === 'unit3_roleplay') {
     return {
       action: 'SAFE_FALLBACK',
       crisisLevel: null,
       triggerSource: null,
       categories: [],
-      text: disallowed.fallbackText,
+      text: SAFE_FALLBACK_TEXTS.UNIT3_NO_ROLEPLAY_FALLBACK,
       usedSafeFallback: true,
-      violationReason: disallowed.reason,
+      guideFallback: true,
+      violationReason: 'unit3_roleplay',
     };
   }
 
-  if (guidance && outputText !== guidance.text) {
-    // Re-audit the complete deterministic envelope, including local child-word reflection.
-    return evaluateOutputSafety({ text: guidance.text, unit, provider, runtimeTokens, guidance });
+  // Fail-Closed：回退至同角色確定性 OARS 骨架並完成輸出複核，標記 guideFallback = true
+  const fallbackAudit = await evaluateOutputSafety({ text: guidance.text, unit, provider, runtimeTokens, guidance });
+  if (fallbackAudit.action === 'CRISIS_A') {
+    return fallbackAudit;
   }
   return {
-    action: 'ALLOW',
+    action: 'SAFE_FALLBACK',
     crisisLevel: null,
     triggerSource: null,
     categories: [],
-    text: outputText,
-    usedSafeFallback: false,
+    text: fallbackAudit.text,
+    usedSafeFallback: true,
+    guideFallback: true,
+    violationReason: disallowed.reason || structureIssue,
   };
 }

@@ -651,9 +651,12 @@ function applySessionState(session, options = {}) {
 
   if (session.status === 'COMPLETED') {
     clearAllSessionIdemKeys(session.sessionId);
+    const cleanClosing = session.closingText
+      ? session.closingText.replace(/[^。！]*「完成」[^。！]*[。！]?$/u, '').trim()
+      : '';
     renderEndedScreen(
       '太棒了，你完成這次練習了！',
-      session.closingText?.replace('按「完成」結束這次練習。', '') || '謝謝你花時間整理自己的想法與感受。你可以回到首頁休息，或依老師安排繼續下一次練習。'
+      cleanClosing || '謝謝你花時間整理自己的想法與感受。你可以回到首頁休息，或依老師安排繼續下一次練習。'
     );
     return;
   }
@@ -1254,13 +1257,17 @@ function renderSessionView() {
 
   els.stepBody.textContent = '';
   if (!session.currentStep.endsWith('_READY_TO_FINISH')) {
+    const declineRow = document.createElement('div');
+    declineRow.className = 'decline-row';
     const skip = document.createElement('button');
     skip.type = 'button';
-    skip.className = 'btn btn--ghost btn--sm';
+    skip.className = 'btn btn--secondary btn--sm btn-decline';
     skip.id = 'btn-decline';
-    skip.textContent = '不想說，先結束';
-    skip.addEventListener('click', () => submitStepPayload(session.currentStep, { text: '不想說' }));
-    els.stepBody.appendChild(skip);
+    skip.textContent = '我現在不想說';
+    skip.setAttribute('aria-label', '我現在不想說，直接結束這次練習');
+    skip.addEventListener('click', () => submitStepPayload(session.currentStep, { explicitDecline: true }));
+    declineRow.appendChild(skip);
+    els.stepBody.appendChild(declineRow);
   }
   switch (session.currentStep) {
     case 'U1_DESCRIBE_EVENT':
@@ -1335,6 +1342,36 @@ function getDefaultStepTitle(stepId) {
   return map[stepId] || '繼續練習';
 }
 
+const CLIENT_REFUSAL_PREFIX =
+  '(?:嗯|呃|唉|拜託|抱歉|對不起|不好意思)?(?:其實)?(?:我)?(?:真的|實在|超|好|很|完全|根本|今天|現在|這次|暫時|目前|這一次|這一題|這題|這個|還是|先|都|也|就){0,3}';
+const CLIENT_REFUSAL_SUFFIX =
+  '(?:[了啦喔哦啊耶呀欸呢吧嘛唄捏齁吼]{0,2}(?:可以嗎|好不好|好嗎|行不行|行嗎|拜託|謝謝|嗎)?[了啦喔哦啊耶呀欸呢吧嘛唄捏齁吼]{0,2})';
+const CLIENT_REFUSAL_OBJ = '(?:這個|這些|這題|這一題|這件事|這件|這事|這次|出來|下去|什麼|任何事)?';
+const CLIENT_REFUSAL_PATTERNS = Object.freeze([
+  new RegExp(`^${CLIENT_REFUSAL_PREFIX}(?:(?:不想|不要|不太想|不想要|不太想要|不願意|不願|沒想|沒想要|不打算|懶得|不用)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩)|(?:不|別)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩))${CLIENT_REFUSAL_OBJ}${CLIENT_REFUSAL_SUFFIX}$`, 'u'),
+  new RegExp(`^${CLIENT_REFUSAL_PREFIX}(?:請)?(?:不要|別|不用)(?:再)?(?:問|追問|一直問|逼問)(?:我)?${CLIENT_REFUSAL_OBJ}${CLIENT_REFUSAL_SUFFIX}$`, 'u'),
+  new RegExp(`^${CLIENT_REFUSAL_PREFIX}(?:想|想要)?(?:不想|不想要|不要|不用|算了|跳過|略過|跳過去|下一題|下一個|直接結束|先結束|結束|先停|停在這裡|先停在這裡|不玩|不做|不練|放棄)(?:這個|這題|這一題|這次|這件事)?${CLIENT_REFUSAL_SUFFIX}$`, 'u'),
+  new RegExp(`^${CLIENT_REFUSAL_PREFIX}(?:(?:沒什麼|沒啥|沒有什麼|沒有啥|沒東西|沒啥東西)(?:好|想|可以|能|要)?(?:說|講|寫|聊|談|提|回答|答|分享)(?:的)?|(?:沒|沒有)(?:話|什麼話|啥話)(?:好|想|可|能|要)?(?:說|講|寫|聊)?|(?:沒有|沒)(?:想說|要說|想講|要講|想寫|要寫)的|(?:不知道|不曉得|想不到)(?:要|該|能|可以)?(?:說|講|寫|答|回答|聊|填)(?:什麼|啥)?|(?:說|講|寫|答)不出來|無話可說|(?:不想|懶得)多(?:說|講))${CLIENT_REFUSAL_SUFFIX}$`, 'u'),
+  new RegExp(`^${CLIENT_REFUSAL_PREFIX}(?:(?:可不可以|可以|能不能|能)(?:先)?(?:不|不要|別)(?:說|講|寫|回答|答|聊|談|提|問|做|繼續)|(?:可不可以|可以|能不能|能)(?:先)?(?:跳過|略過|結束|停下來|停)|(?:下次|改天|以後|晚點|等一下|等下)再(?:說|講|聊|寫)|(?:先|就)這樣)${CLIENT_REFUSAL_OBJ}${CLIENT_REFUSAL_SUFFIX}$`, 'u'),
+]);
+
+function isClientColloquialDecline(value) {
+  if (typeof value !== 'string') return false;
+  const compact = value
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200D\uFEFF\u2060\u00AD\s\u3000\p{P}\p{S}]/gu, '')
+    .toLowerCase();
+  if (!compact) return false;
+  if (/^[a-z]+$/u.test(compact)) {
+    return compact.length <= 18 && /^(?:pass|skip|skipit|skipthis|nope|no|nah|none|nothing|notnow|next|stop|idontwantto(?:say|talk|answer|write|share)?|dontwantto(?:say|talk|answer|write|share)?)$/u.test(compact);
+  }
+  if (compact.length > 12) return false;
+  if (/(?:但是|可是|不過|因為|所以|然後|結果|而且|雖然|如果|要是|假如|只要|不然|否則|.{1,}但)/u.test(compact)) {
+    return false;
+  }
+  return CLIENT_REFUSAL_PATTERNS.some((re) => re.test(compact));
+}
+
 function createSubmitRow(label, onSubmit) {
   const row = document.createElement('div');
   row.className = 'btn-group';
@@ -1346,9 +1383,13 @@ function createSubmitRow(label, onSubmit) {
   btn.textContent = label;
   btn.addEventListener('click', () => {
     const words = [...els.stepBody.querySelectorAll('textarea')].map((input) => input.value.trim()).filter(Boolean);
-    const refused = words.find((text) => /^(?:我)?(?:現在|這次|暫時)?(?:不想說|不想講|不想回答|不願意說|不要說|跳過)[。！!\s]*$/u.test(text));
+    const refused = words.find((text) => isClientColloquialDecline(text));
     if (refused && state.session) {
-      submitStepPayload(state.session.currentStep, { text: refused, customScenarioText: words.filter((text) => text !== refused).join('\n') });
+      const otherText = words.filter((text) => text !== refused).join('\n');
+      submitStepPayload(state.session.currentStep, {
+        text: refused,
+        ...(otherText ? { reasonText: otherText } : {}),
+      });
       return;
     }
     onSubmit();
@@ -1363,6 +1404,10 @@ function setStepSubmitting(busy, label = '送出下一步') {
   if (btn) {
     btn.disabled = busy;
     btn.textContent = busy ? '送出中…' : label;
+  }
+  const declineBtn = document.getElementById('btn-decline');
+  if (declineBtn) {
+    declineBtn.disabled = busy;
   }
 }
 

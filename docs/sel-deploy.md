@@ -229,7 +229,7 @@ docker exec -i withu-sel-kids-app node scripts/sel-provision.js import-roster \
 ```
 
 1. 將 `/tmp/sel-handoff/class_601_login_cards.html` 透過受保護本機方式下載至離線列印端。
-2. 以瀏覽器離線開啟並列印 A4 裁切卡（純離線零外部資源，每張卡含班級代碼、`study_code`、9 碼登入碼 `XXX-XXX-XXX` 與「這是電腦程式，不是人」）。
+2. 以瀏覽器離線開啟並列印 A4 裁切卡（純離線零外部資源，每張卡含班級代碼、`study_code`、9 碼登入碼 `XXX-XXX-XXX` 與「AI 角色」標示）。
 3. **列印確認清晰後，立即永久刪除伺服器與本機上的 HTML 登入卡檔、名冊 CSV 暫存檔及教師權杖文字檔**（Linux 使用 `shred -u` / `rm -f`，Windows 刪除後清空資源回收筒）。
 4. 課堂期間若學生遺失登入卡，由班導師在教師控制台直接重發（`POST /api/teacher/classes/:classId/students/:studyCode/reissue-login-code`），無需維運者介入。
 
