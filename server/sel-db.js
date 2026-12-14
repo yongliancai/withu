@@ -281,7 +281,7 @@ export function createSelDb({
       turn_seq INTEGER NOT NULL,
       char_count INTEGER NOT NULL DEFAULT 0,
       used_safe_fallback INTEGER NOT NULL DEFAULT 0 CHECK(used_safe_fallback IN (0, 1)),
-      guide_fallback INTEGER NOT NULL DEFAULT 0 CHECK(guide_fallback IN (0, 1)),
+      guide_fallback TEXT NOT NULL DEFAULT 'deterministic' CHECK(guide_fallback IN ('deterministic', '0', '1')),
       created_at TEXT NOT NULL
     );
 
@@ -378,9 +378,59 @@ export function createSelDb({
   if (!sessionCols.includes('guide_share_count')) {
     sqlite.exec('ALTER TABLE sel_sessions ADD COLUMN guide_share_count INTEGER NOT NULL DEFAULT 0 CHECK(guide_share_count IN (0, 1))');
   }
-  const stepMetaCols = sqlite.prepare('PRAGMA table_info(sel_session_step_meta)').all().map((c) => c.name);
+  const stepMetaInfo = sqlite.prepare('PRAGMA table_info(sel_session_step_meta)').all();
+  const stepMetaCols = stepMetaInfo.map((c) => c.name);
+  const stepMetaGuideCol = stepMetaInfo.find((c) => c.name === 'guide_fallback');
+  const stepMetaTableSql =
+    sqlite
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sel_session_step_meta'")
+      .get()?.sql || '';
   if (!stepMetaCols.includes('guide_fallback')) {
-    sqlite.exec('ALTER TABLE sel_session_step_meta ADD COLUMN guide_fallback INTEGER NOT NULL DEFAULT 0 CHECK(guide_fallback IN (0, 1))');
+    sqlite.exec(
+      "ALTER TABLE sel_session_step_meta ADD COLUMN guide_fallback TEXT NOT NULL DEFAULT 'deterministic' CHECK(guide_fallback IN ('deterministic', '0', '1'))"
+    );
+  } else if (
+    String(stepMetaGuideCol?.type || '').toUpperCase() !== 'TEXT' ||
+    !stepMetaTableSql.includes("'deterministic'")
+  ) {
+    // 既有 R2 舊 DB（CHECK(guide_fallback IN (0, 1))）無損安全遷移為 TEXT，保留歷史紀錄並允許寫入 'deterministic'
+    sqlite.exec('PRAGMA foreign_keys = OFF');
+    try {
+      const migrateStepMeta = sqlite.transaction(() => {
+        sqlite.exec(`
+          CREATE TABLE sel_session_step_meta_v31_mig (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sel_sessions(id),
+            step_id TEXT NOT NULL,
+            turn_seq INTEGER NOT NULL,
+            char_count INTEGER NOT NULL DEFAULT 0,
+            used_safe_fallback INTEGER NOT NULL DEFAULT 0 CHECK(used_safe_fallback IN (0, 1)),
+            guide_fallback TEXT NOT NULL DEFAULT 'deterministic' CHECK(guide_fallback IN ('deterministic', '0', '1')),
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO sel_session_step_meta_v31_mig
+            (id, session_id, step_id, turn_seq, char_count, used_safe_fallback, guide_fallback, created_at)
+          SELECT
+            id,
+            session_id,
+            step_id,
+            turn_seq,
+            char_count,
+            used_safe_fallback,
+            CASE
+              WHEN CAST(guide_fallback AS TEXT) IN ('deterministic', '0', '1') THEN CAST(guide_fallback AS TEXT)
+              ELSE 'deterministic'
+            END,
+            created_at
+          FROM sel_session_step_meta;
+          DROP TABLE sel_session_step_meta;
+          ALTER TABLE sel_session_step_meta_v31_mig RENAME TO sel_session_step_meta;
+        `);
+      });
+      migrateStepMeta();
+    } finally {
+      sqlite.exec('PRAGMA foreign_keys = ON');
+    }
   }
 
   // 既有舊 DB 安全補欄：students.parent_sampling_consent
@@ -1018,8 +1068,19 @@ export function createSelDb({
       return api.getSelSessionById(sessionId);
     },
 
-    insertStepMeta({ sessionId, stepId, turnSeq, charCount = 0, usedSafeFallback = false, guideFallback = false }) {
+    insertStepMeta({
+      sessionId,
+      stepId,
+      turnSeq,
+      charCount = 0,
+      usedSafeFallback = false,
+      guideFallback = 'deterministic',
+    }) {
       const id = `stm_${crypto.randomUUID()}`;
+      const normalizedGuideFallback =
+        typeof guideFallback === 'string' && ['deterministic', '0', '1'].includes(guideFallback)
+          ? guideFallback
+          : 'deterministic';
       sqlite
         .prepare(
           `INSERT INTO sel_session_step_meta (id, session_id, step_id, turn_seq, char_count, used_safe_fallback, guide_fallback, created_at)
@@ -1032,7 +1093,7 @@ export function createSelDb({
           turnSeq,
           charCount,
           usedSafeFallback ? 1 : 0,
-          guideFallback ? 1 : 0,
+          normalizedGuideFallback,
           formatTaipeiIso(now())
         );
       return id;
@@ -1049,7 +1110,10 @@ export function createSelDb({
           turnSeq: row.turn_seq,
           charCount: row.char_count,
           usedSafeFallback: Boolean(row.used_safe_fallback),
-          guideFallback: Boolean(row.guide_fallback),
+          guideFallback:
+            row.guide_fallback === null || row.guide_fallback === undefined
+              ? 'deterministic'
+              : String(row.guide_fallback),
           createdAt: row.created_at,
         }));
     },

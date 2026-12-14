@@ -1731,37 +1731,15 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           options: nextOptions,
           optionsSource,
           usedSafeFallback: true,
-          guideFallback: false,
+          guideFallback: 'deterministic',
         };
       } else {
-        let generated;
-        try {
-          generated = await provider.generateReply({
-            unit: session.unit,
-            stepId,
-            characterSpec,
-            turns: ramEntry ? ramEntry.turns : [],
-            currentInput: textToModerate,
-            guidance,
-            fixedOfferedMethods,
-            unit3Item: u3Item,
-            unit4Item: u4Item,
-            unit4CustomSelfFitRule:
-              session.unit === 4 && session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID
-                ? pack.unit4.customSelfGenericFitRule
-                : null,
-            runtimeTokens,
-          });
-        } catch (err) {
-          db.updateSelSession(session.id, { lastErrorCode: 'LLM_UNAVAILABLE' });
-          if (err instanceof SelError) throw err;
-          throw new SelError('LLM_UNAVAILABLE');
-        }
-
+        // v3.1 裁決 A：Stub 與 Live 模式一律直接採用確定性 D-1(b) 7 角色 OARS 骨架，
+        // 絕不呼叫外部模型進行每輪引導文字生成（亦不因引導生成斷線回 503）；仍經 output_guard 驗證確保 0 違規。
         let outputSafety;
         try {
           outputSafety = await evaluateOutputSafety({
-            text: generated.text,
+            text: guidance.text,
             unit: session.unit,
             provider,
             runtimeTokens,
@@ -1793,7 +1771,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           options: nextOptions,
           optionsSource,
           usedSafeFallback: Boolean(outputSafety.usedSafeFallback),
-          guideFallback: Boolean(outputSafety.guideFallback),
+          guideFallback: 'deterministic',
         };
       }
 
@@ -1804,7 +1782,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         ...session.stepCompletion,
         [stepId]: {
           completed: true,
-          guide_fallback: Boolean(aiMessage.guideFallback),
+          guide_fallback: 'deterministic',
         },
       };
       const deliveredShare =
@@ -1833,7 +1811,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         turnSeq,
         charCount: addedChars,
         usedSafeFallback: aiMessage.usedSafeFallback,
-        guideFallback: Boolean(aiMessage.guideFallback),
+        guideFallback: 'deterministic',
       });
 
       // 短期 RAM 暫存（僅當次進行中 session）與 10% 抽樣信封加密落盤（僅四重門檻全通過時）
@@ -2215,8 +2193,10 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       }
       const nextStepCompletion = {
         ...session.stepCompletion,
-        [session.currentStep]: { completed: true, guide_fallback: false },
-        ...(canFinishDirectlyInU4NoRewrite ? { U4_READY_TO_FINISH: { completed: true, guide_fallback: false } } : {}),
+        [session.currentStep]: { completed: true, guide_fallback: 'deterministic' },
+        ...(canFinishDirectlyInU4NoRewrite
+          ? { U4_READY_TO_FINISH: { completed: true, guide_fallback: 'deterministic' } }
+          : {}),
       };
       const nextUnitMetrics = canFinishDirectlyInU4NoRewrite
         ? {

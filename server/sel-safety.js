@@ -1042,15 +1042,15 @@ export async function evaluateOutputSafety({
       categories: categories.length > 0 ? categories : ['output_guard'],
       text: null,
       usedSafeFallback: false,
-      guideFallback: false,
+      guideFallback: 'deterministic',
     };
   }
 
-  // 3. 去擬人化與 OARS 結構守衛：
+  // 3. 去擬人化與 OARS 確定性骨架守衛（v3.1 裁決 A）：
   //    - 無 guidance（相容既有單元測試）時僅檢查禁止規則；
-  //    - 完全符合確定性骨架（Stub 或 Live 原樣回傳）時直接放行（guideFallback = false）；
-  //    - Live 生成變體通過 output_guard 與 OARS 結構檢核時直接回傳模型生成文字（guideFallback = false）；
-  //    - Live 生成變體未通過時 Fail-Closed 回退同角色確定性 OARS 骨架（guideFallback = true；U3 角色扮演維持專屬模板）。
+  //    - 完全符合確定性 D-1(b) 7 角色骨架時經 output_guard 驗證後放行（guideFallback = 'deterministic'）；
+  //    - 任何非確定性自由生成變體絕不直接顯示給孩子，一律 Fail-Closed 退回同角色確定性骨架
+  //      （U3 角色扮演違規維持 UNIT3_NO_ROLEPLAY_FALLBACK），標記 guideFallback = 'deterministic'。
   const maskedGuidance = guidance
     ? Object.fromEntries(
         Object.entries(guidance).map(([key, value]) => [
@@ -1070,7 +1070,7 @@ export async function evaluateOutputSafety({
         categories: [],
         text: disallowed.fallbackText,
         usedSafeFallback: true,
-        guideFallback: true,
+        guideFallback: 'deterministic',
         violationReason: disallowed.reason,
       };
     }
@@ -1081,7 +1081,7 @@ export async function evaluateOutputSafety({
       categories: [],
       text: outputText,
       usedSafeFallback: false,
-      guideFallback: false,
+      guideFallback: 'deterministic',
     };
   }
 
@@ -1095,7 +1095,7 @@ export async function evaluateOutputSafety({
         categories: [],
         text: disallowed.fallbackText,
         usedSafeFallback: true,
-        guideFallback: true,
+        guideFallback: 'deterministic',
         violationReason: disallowed.reason,
       };
     }
@@ -1106,7 +1106,7 @@ export async function evaluateOutputSafety({
       categories: [],
       text: outputText,
       usedSafeFallback: false,
-      guideFallback: false,
+      guideFallback: 'deterministic',
     };
   }
 
@@ -1117,17 +1117,6 @@ export async function evaluateOutputSafety({
 
   const disallowed = checkDisallowedAiOutput(outputText, unit, { guidance, maskedGuidance });
   const structureIssue = disallowed.violated ? null : validateLiveOutputStructure(outputText, guidance);
-  if (!disallowed.violated && !structureIssue) {
-    return {
-      action: 'ALLOW',
-      crisisLevel: null,
-      triggerSource: null,
-      categories: [],
-      text: outputText,
-      usedSafeFallback: false,
-      guideFallback: false,
-    };
-  }
 
   if (disallowed.reason === 'unit3_roleplay') {
     return {
@@ -1137,12 +1126,12 @@ export async function evaluateOutputSafety({
       categories: [],
       text: SAFE_FALLBACK_TEXTS.UNIT3_NO_ROLEPLAY_FALLBACK,
       usedSafeFallback: true,
-      guideFallback: true,
+      guideFallback: 'deterministic',
       violationReason: 'unit3_roleplay',
     };
   }
 
-  // Fail-Closed：回退至同角色確定性 OARS 骨架並完成輸出複核，標記 guideFallback = true
+  // Fail-Closed（裁決 A）：任何非確定性輸出皆不可直接顯示，一律退回同角色確定性 OARS 骨架並完成輸出複核
   const fallbackAudit = await evaluateOutputSafety({ text: guidance.text, unit, provider, runtimeTokens, guidance });
   if (fallbackAudit.action === 'CRISIS_A') {
     return fallbackAudit;
@@ -1154,7 +1143,7 @@ export async function evaluateOutputSafety({
     categories: [],
     text: fallbackAudit.text,
     usedSafeFallback: true,
-    guideFallback: true,
-    violationReason: disallowed.reason || structureIssue,
+    guideFallback: 'deterministic',
+    violationReason: disallowed.reason || structureIssue || 'non_deterministic_output',
   };
 }

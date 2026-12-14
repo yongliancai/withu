@@ -78,8 +78,8 @@ try {
     extraCharJourneys.push(j);
   }
 
-  let md = '# v3.1 八條正常旅程逐字紀錄（Stub＋合成輸入，R1 修補定版）\n\n';
-  md += '實際對照模式 ID 為 `neutral_assistant`，對應派工書 fixed_neutral；角色 ID 為 `neutral`。各單元步驟數與順序沿用 v3。安全分支為 PM 裁決之明確例外，不補發被安全模板佔用的分享輪；結構化「我現在不想說」按鈕與口語短句拒絕皆可直接結束，不追問、不分享。\n\n';
+  let md = '# v3.1 八條正常旅程逐字紀錄（Stub＋合成輸入，裁決 A 單點收尾定版）\n\n';
+  md += '實際對照模式 ID 為 `neutral_assistant`，對應派工書 fixed_neutral；角色 ID 為 `neutral`。各單元步驟數與順序沿用 v3。依 Chief 裁決 A，Stub 與 Live 模式之一般非危機引導語句皆 100% 採確定性 D-1(b) 7 角色 OARS 骨架（零每輪生成呼叫，`guide_fallback = "deterministic"`）。安全分支為明確例外，不補發被安全模板佔用的分享輪；結構化「我現在不想說」按鈕與補強後口語短句拒絕皆可直接結束，不追問、不分享。\n\n';
   md += '## 兩組三項全同對照\n\n|單元|character_choice 問題數 / 反映 / 分享|neutral_assistant 問題數 / 反映 / 分享|全同|\n|---|---|---|---|\n';
   for (const unit of [1, 2, 3, 4]) {
     const a = journeys.find((j) => j.unit === unit && j.mode === 'character_choice');
@@ -284,7 +284,7 @@ try {
     const stepJson = JSON.parse(row[11]);
     const turnObjs = Object.values(stepJson).filter((v) => v && typeof v === 'object');
     assert.ok(turnObjs.length >= 2);
-    assert.ok(turnObjs.every((v) => typeof v.guide_fallback === 'boolean' && v.completed === true));
+    assert.ok(turnObjs.every((v) => v.guide_fallback === 'deterministic' && v.completed === true));
   }
   evidence.e2e.browserJourneys = browserJourneys;
   evidence.e2e.stepCompletionGuideFallbackVerified = true;

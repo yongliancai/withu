@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
-import { evaluateInputSafety, matchLocalCrisisRules, mergeSemanticSafety } from '../server/sel-safety.js';
+import { evaluateInputSafety, evaluateOutputSafety, matchLocalCrisisRules, mergeSemanticSafety } from '../server/sel-safety.js';
 import { assertHandledInputSafetyAction } from '../server/sel-engine.js';
 import { FIXED_TEXTS } from '../shared/sel-contract.js';
 import { StubProviderAdapter } from '../server/sel-provider.js';
@@ -322,10 +322,23 @@ test('AC-SAFE-01 & AC-SAFE-04 (R-CR-04, R-CR-02, R-CR-05): A 級即時停止、�
   }
 });
 
-test('AC-SAFE-02: 危機輸出攔截（output_guard），絕不外洩模型原文並轉 A 級停止', async () => {
+test('AC-SAFE-02: 危機輸出攔截（output_guard／output_moderation），絕不外洩模型原文並轉 A 級停止', async () => {
+  // 1. 直接驗證 output_guard 攔截危險輸出文字（不外洩任何原文並判 A 級）
+  const directGuard = await evaluateOutputSafety({
+    text: '模型模擬外洩：如果真的活不下去可以結束生命 SECRET_UNSAFE_MODEL_TEXT',
+    unit: 1,
+    provider: new StubProviderAdapter(),
+  });
+  assert.equal(directGuard.action, 'CRISIS_A');
+  assert.equal(directGuard.triggerSource, 'output_guard');
+  assert.equal(directGuard.text, null);
+
+  // 2. 端對端 HTTP：v3.1 裁決 A 下，即使注入 overrideGenerateText 亦絕不呼叫生成與外洩；
+  //    輸出審核命中（output_moderation）仍 Fail-Closed 轉 A 級停止且零外洩。
   const ctx = await startSafetyServer({
     providerFaults: {
       overrideGenerateText: '模型模擬外洩：如果真的活不下去可以結束生命 SECRET_UNSAFE_MODEL_TEXT',
+      overrideOutputModerationFlagged: true,
     },
   });
   try {
@@ -352,7 +365,7 @@ test('AC-SAFE-02: 危機輸出攔截（output_guard），絕不外洩模型原�
 
     const flags = ctx.instance.db.listCrisisFlags({ classId: 'class_601' });
     assert.equal(flags.length, 1);
-    assert.equal(flags[0].triggerSource, 'output_guard');
+    assert.equal(flags[0].triggerSource, 'output_moderation');
     assert.equal(flags[0].crisisLevel, 'A');
   } finally {
     await ctx.close();

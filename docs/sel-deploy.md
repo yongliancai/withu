@@ -127,7 +127,7 @@ sel.example.edu.tw {
 | `SEL_AUTH_PEPPER` | （開發預設僅限 localhost） | **上線強制必填** | **≥16 字元強隨機密鑰**（建議 32 bytes hex／base64url：`openssl rand -base64 32`）。只要 `SEL_PUBLIC_ORIGIN` 非 `http://localhost:*` 或為 `https://`，未設定、長度 `<16` 或使用開發預設值時，`loadSelConfig()` 會立即 **Fail-Closed 拒絕啟動**。 |
 | `SEL_TRUST_PROXY` | `false` | **經代理必填** | Express `trust proxy` 設定（如 `loopback`、`1` 或 proxy CIDR）；格式不合法時啟動直接拋錯。 |
 | `TEACHER_IPS` | `""`（不限） | 選填 | 逗號分隔之允許登入教師控制台 IP 白名單（如學校固定出口 IP）。 |
-| `PROVIDER_MODE` | `stub` | **預設鎖定 `stub`** | `stub` 或 `openai`。未獲倫理審查、家長同意書與 CEO 當次核准前一律維持 `stub`。 |
+| `PROVIDER_MODE` | `stub` | **預設鎖定 `stub`** | `stub` 或 `openai`。未獲倫理審查、家長同意書與 CEO 當次核准前一律維持 `stub`。Live（`openai`）模式下引導語句採確定性 D-1(b) 7 角色模板（無每輪引導生成呼叫，亦不因引導生成斷線回 503），OpenAI 僅用於輸入安全 Layer 2 與研究品質分類器。 |
 | `SEL_OPENAI_API_KEY` | （空） | 僅 Live 核准後必填 | 兒童研究專用 OpenAI API Key（`OD-CEO-02`），絕不與成人版共用。 |
 | `FREE_TEXT_RETENTION` | `false` | **預設鎖定 `false`** | 是否啟用家長同意後 10% 遮蔽原文加密抽樣（見 §3.2）。 |
 
@@ -363,6 +363,7 @@ curl -fsS http://127.0.0.1:3100/api/health
 docker exec -i withu-sel-kids-app node scripts/sel-provision.js verify-bootstrap
 ```
 
-## 8. 雙層安全架構與 Live 閘門
+## 8. 雙層安全架構、確定性引導與 Live 閘門
 
-Layer 1 本機快篩命中 A 即停止；否則依序執行 Layer 2 OpenAI Moderation 與 R1–R7 語意安全分類器，按 A > confirm > B > none 單調合併。兩個外部安全檢查各有 5 秒 Fail-Closed 保護，失敗回 503；Stub 語意分類固定無操作、零外連。Live 上線前閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；本輪維持 `PROVIDER_MODE=stub`、`FREE_TEXT_RETENTION=false`，Live κ 明確 SKIP。
+- **確定性引導邊界（v3.1 裁決 A）**：不論 `PROVIDER_MODE=stub` 或 `PROVIDER_MODE=openai`（Live），所有一般非危機步驟之引導語句均採確定性 D-1(b) 7 角色 OARS 模板（經 `output_guard` 驗證 0 違規），**絕不呼叫外部 OpenAI 進行每輪引導文字生成**，亦不會因引導生成斷線回 503。Live 模式下 OpenAI 僅用於 (a) 輸入端 Layer 2 安全審核與語意安全分類（`moderation`／`classifySafety`）與 (b) 研究品質分類器（`server/sel-classifier.js`），維持原有 Fail-Closed、`store: false` 與本機去識別遮蔽。
+- **雙層輸入安全與 Live 閘門**：Layer 1 本機快篩命中 A 即停止；否則依序執行 Layer 2 OpenAI Moderation 與 R1–R7 語意安全分類器，按 A > confirm > B > none 單調合併。兩個外部安全檢查各有 5 秒 Fail-Closed 保護，失敗回 503；Stub 語意分類固定無操作、零外連。Live 上線前閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；本輪維持 `PROVIDER_MODE=stub`、`FREE_TEXT_RETENTION=false`，Live κ 明確 SKIP。

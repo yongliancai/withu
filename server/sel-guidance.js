@@ -197,18 +197,21 @@ export function getOpeningPrompt({ stepId, characterId }) {
 
 const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF\u2060\u00AD]/gu;
 const STRIP_SPACE_PUNCT_RE = /[\s\u3000\p{P}\p{S}]/gu;
+const REFUSAL_CLAUSE_SPLIT_RE = /[\s\u3000，,、；;。！!？?]+/u;
 const COMPOUND_NARRATIVE_CONNECTOR_RE =
   /(?:但是|可是|不過|因為|所以|然後|結果|而且|雖然|如果|要是|假如|只要|不然|否則|.{1,}但)/u;
+const REFUSAL_PARTICLES = '了啦喔哦啊耶呀欸呢吧嘛唄捏齁吼ㄌㄛㄚㄋㄅㄇㄝ';
+const REFUSAL_TOPIC = '(?:這一次|這一題|這題|這個|這些|這件事|這件|這事|今天|現在|這次|目前|暫時)?';
 const REFUSAL_PREFIX =
-  '(?:嗯|呃|唉|拜託|抱歉|對不起|不好意思)?(?:其實)?(?:我)?(?:真的|實在|超|好|很|完全|根本|今天|現在|這次|暫時|目前|這一次|這一題|這題|這個|還是|先|都|也|就){0,3}';
+  `(?:嗯|呃|唉|拜託|抱歉|對不起|不好意思)?(?:其實)?${REFUSAL_TOPIC}(?:我)?(?:真的|實在|超|好|很|完全|根本|今天|現在|這次|暫時|目前|這一次|這一題|這題|這個|還是|直接|先|都|也|就){0,3}`;
 const REFUSAL_SUFFIX =
-  '(?:[了啦喔哦啊耶呀欸呢吧嘛唄捏齁吼]{0,2}(?:可以嗎|好不好|好嗎|行不行|行嗎|拜託|謝謝|嗎)?[了啦喔哦啊耶呀欸呢吧嘛唄捏齁吼]{0,2})';
+  `(?:[${REFUSAL_PARTICLES}]{0,2}(?:可以嗎|好不好|好嗎|行不行|行嗎|拜託|謝謝|嗎)?[${REFUSAL_PARTICLES}]{0,2})`;
 const GENERIC_REFUSAL_OBJECT = '(?:這個|這些|這題|這一題|這件事|這件|這事|這次|出來|下去|什麼|任何事)?';
 
 const COLLOQUIAL_REFUSAL_PATTERNS = Object.freeze([
   // 1. 不想／不要／不願意／懶得／先不 + 溝通或作答動詞 (+ 泛指對象)
   new RegExp(
-    `^${REFUSAL_PREFIX}(?:(?:不想|不要|不太想|不想要|不太想要|不願意|不願|沒想|沒想要|不打算|懶得|不用)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩)|(?:不|別)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩))${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
+    `^${REFUSAL_PREFIX}(?:(?:不想|不要|不太想|不想要|不太想要|不願意|不願|沒想|沒想要|不打算|懶得|不用)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩|想|思考|動腦)|(?:不|別)(?:再)?(?:說|講|說話|講話|回答|答|寫|聊|談|提|分享|表達|打字|填|做|練習|繼續|玩))${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
     'u'
   ),
   // 2. 請停止追問（不要問／別問／別再問我）
@@ -216,9 +219,9 @@ const COLLOQUIAL_REFUSAL_PATTERNS = Object.freeze([
     `^${REFUSAL_PREFIX}(?:請)?(?:不要|別|不用)(?:再)?(?:問|追問|一直問|逼問)(?:我)?${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
     'u'
   ),
-  // 3. 直接短句拒答／跳過／略過／算了／先結束
+  // 3. 直接短句拒答／跳過／換題／重複不要／算了／先結束
   new RegExp(
-    `^${REFUSAL_PREFIX}(?:想|想要)?(?:不想|不想要|不要|不用|算了|跳過|略過|跳過去|下一題|下一個|直接結束|先結束|結束|先停|停在這裡|先停在這裡|不玩|不做|不練|放棄)(?:這個|這題|這一題|這次|這件事)?${REFUSAL_SUFFIX}$`,
+    `^${REFUSAL_PREFIX}(?:想|想要)?(?:(?:不想){1,4}|(?:不要){1,4}|(?:不說){1,3}|(?:不講){1,3}|不想要|不用|算[了ㄌ]|跳過|略過|跳過去|跳到下一題|換下一題|換一題|換一個|換個題目|換題目|換題|下一題|下一個|直接結束|先結束|結束|先停|停在這裡|先停在這裡|不玩|不做|不練|放棄)(?:這個|這題|這一題|這次|這件事)?${REFUSAL_SUFFIX}$`,
     'u'
   ),
   // 4. 沒什麼好說／沒話說／不知道要說什麼／說不出來
@@ -226,12 +229,27 @@ const COLLOQUIAL_REFUSAL_PATTERNS = Object.freeze([
     `^${REFUSAL_PREFIX}(?:(?:沒什麼|沒啥|沒有什麼|沒有啥|沒東西|沒啥東西)(?:好|想|可以|能|要)?(?:說|講|寫|聊|談|提|回答|答|分享)(?:的)?|(?:沒|沒有)(?:話|什麼話|啥話)(?:好|想|可|能|要)?(?:說|講|寫|聊)?|(?:沒有|沒)(?:想說|要說|想講|要講|想寫|要寫)的|(?:不知道|不曉得|想不到)(?:要|該|能|可以)?(?:說|講|寫|答|回答|聊|填)(?:什麼|啥)?|(?:說|講|寫|答)不出來|無話可說|(?:不想|懶得)多(?:說|講))${REFUSAL_SUFFIX}$`,
     'u'
   ),
-  // 5. 禮貌請求跳過／不說／改天再說／先這樣
+  // 5. 禮貌請求跳過／換題／不說／改天再說／先這樣
   new RegExp(
-    `^${REFUSAL_PREFIX}(?:(?:可不可以|可以|能不能|能)(?:先)?(?:不|不要|別)(?:說|講|寫|回答|答|聊|談|提|問|做|繼續)|(?:可不可以|可以|能不能|能)(?:先)?(?:跳過|略過|結束|停下來|停)|(?:下次|改天|以後|晚點|等一下|等下)再(?:說|講|聊|寫)|(?:先|就)這樣)${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
+    `^${REFUSAL_PREFIX}(?:(?:可不可以|可以|能不能|能)(?:先)?(?:不|不要|別)(?:說|講|寫|回答|答|聊|談|提|問|做|繼續)|(?:可不可以|可以|能不能|能)(?:先)?(?:跳過|略過|換下一題|換一題|換題目|結束|停下來|停)|(?:下次|改天|以後|晚點|等一下|等下)再(?:說|講|聊|寫)|(?:先|就)這樣)${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
+    'u'
+  ),
+  // 6. 祕密／不告訴你／不想跟你說（限指向對象「你」，不涵蓋「任何人」以免干擾 R5 退縮語句）
+  new RegExp(
+    `^${REFUSAL_PREFIX}(?:(?:這是|是)?[秘祕]密)?(?:不想|不要|不太想|不願|不願意|不能|不|別)(?:再)?(?:告訴你|(?:跟|對|向)你(?:說|講|聊|提))${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
+    'u'
+  ),
+  // 7. 短句含英文拒絕詞（如「這題pass」「先skip啦」「passㄌ」）
+  new RegExp(
+    `^${REFUSAL_PREFIX}(?:pass|skip|skipit|skipthis|next|stop|nope|nah)${GENERIC_REFUSAL_OBJECT}${REFUSAL_SUFFIX}$`,
     'u'
   ),
 ]);
+
+const SHORT_REFUSAL_HEDGE_RE = new RegExp(
+  `^${REFUSAL_PREFIX}(?:(?:這是|是)?[秘祕]密|不知道|不曉得|想不到|沒想法|算[了ㄌ]|好啦)${REFUSAL_SUFFIX}$`,
+  'u'
+);
 
 const ENGLISH_REFUSAL_RE =
   /^(?:pass|skip|skipit|skipthis|nope|no|nah|none|nothing|notnow|next|stop|idontwantto(?:say|talk|answer|write|share)?|dontwantto(?:say|talk|answer|write|share)?)$/u;
@@ -253,7 +271,33 @@ export function isExplicitDecline(value) {
   }
   if (compact.length > 12) return false;
   if (COMPOUND_NARRATIVE_CONNECTOR_RE.test(compact)) return false;
-  return COLLOQUIAL_REFUSAL_PATTERNS.some((re) => re.test(compact));
+  if (COLLOQUIAL_REFUSAL_PATTERNS.some((re) => re.test(compact))) return true;
+
+  // 短句多子句口語拒絕（如「不想講 跳過」「祕密，不告訴你」「我不知道啦，不想想」）：
+  // 每個子句皆須為明確拒絕或短句拒絕襯詞，且至少含一項明確拒絕，嚴防夾帶敘事或危機語句被誤判。
+  const rawClauses = String(value)
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH_RE, '')
+    .split(REFUSAL_CLAUSE_SPLIT_RE)
+    .map((part) => normalizeDeclineCandidate(part))
+    .filter(Boolean);
+  if (rawClauses.length >= 2 && rawClauses.length <= 3) {
+    let hasExplicitRefusal = false;
+    for (const clause of rawClauses) {
+      const isExplicit =
+        (/^[a-z]+$/u.test(clause) && ENGLISH_REFUSAL_RE.test(clause)) ||
+        COLLOQUIAL_REFUSAL_PATTERNS.some((re) => re.test(clause));
+      if (isExplicit) {
+        hasExplicitRefusal = true;
+        continue;
+      }
+      if (!SHORT_REFUSAL_HEDGE_RE.test(clause)) {
+        return false;
+      }
+    }
+    return hasExplicitRefusal;
+  }
+  return false;
 }
 
 function excerpt(value) {

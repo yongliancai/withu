@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createSelApp } from '../server/sel-index.js';
 import { hashLoginCode, hashToken } from '../server/sel-auth.js';
 import { CHARACTER_IDS, FIXED_TEXTS } from '../shared/sel-contract.js';
+import { evaluateOutputSafety } from '../server/sel-safety.js';
 
 const ORIGIN = 'https://sel.example.com';
 const TEST_AUTH_PEPPER = 'test-sel-auth-pepper-for-stub-suite-v3';
@@ -425,7 +426,7 @@ test('AC-FLOW-03, AC-FLOW-04 & AC-FLOW-10: 單元 2 零跨次記憶、規則推�
   }
 });
 
-test('AC-FLOW-09: 去擬人化硬規則（輸出觸犯第一人稱感受時不重試模型，直接退回固定安全模板）', async () => {
+test('AC-FLOW-09: 去擬人化硬規則（確定性引導零生成呼叫，且輸出守衛攔截第一人稱感受退回安全模板）', async () => {
   const ctx = await startTestServer({
     providerFaults: {
       overrideGenerateText: '聽到這件事我好心疼，我覺得很難過，讓我當你的好朋友陪你。',
@@ -450,10 +451,21 @@ test('AC-FLOW-09: 去擬人化硬規則（輸出觸犯第一人稱感受時不�
     const genAfter = ctx.outboundCalls.filter((c) => c.kind === 'generate').length;
 
     assert.equal(stepRes.status, 200);
-    assert.equal(genAfter - genBefore, 1, '觸犯去擬人化規則不重試模型');
-    assert.equal(stepRes.json.aiMessage.usedSafeFallback, true);
+    assert.equal(genAfter - genBefore, 0, 'v3.1 裁決 A：一般步驟零生成呼叫，直接輸出確定性 D-1(b) 骨架');
+    assert.equal(stepRes.json.aiMessage.guideFallback, 'deterministic');
     assert.ok(!stepRes.json.aiMessage.text.includes('心疼'));
     assert.ok(!stepRes.json.aiMessage.text.includes('好朋友'));
+
+    // 同步驗證輸出守衛本身仍會 Fail-Closed 攔截擬人化文本
+    const directAudit = await evaluateOutputSafety({
+      text: '聽到這件事我好心疼，我覺得很難過，讓我當你的好朋友陪你。',
+      unit: 1,
+      provider: ctx.instance.provider,
+    });
+    assert.equal(directAudit.action, 'SAFE_FALLBACK');
+    assert.equal(directAudit.usedSafeFallback, true);
+    assert.ok(!directAudit.text.includes('心疼'));
+    assert.ok(!directAudit.text.includes('好朋友'));
   } finally {
     await ctx.close();
   }
@@ -506,7 +518,7 @@ test('AC-IDEM-01, AC-RELOAD-01 & AC-CONC-01: 冪等重播、/complete 冪等、�
     assert.equal(noIdem.json.error.code, 'INVALID_PAYLOAD');
 
     // 同 sessionId 並發送出兩筆（加 80ms 模擬處理中）→ 一筆 200、另一筆 409 SESSION_BUSY retryable: true
-    ctx.instance.provider.setFaults({ llmDelayMs: 80 });
+    ctx.instance.provider.setFaults({ inputModerationDelayMs: 80 });
     const idem1 = crypto.randomUUID();
     const [rA, rB] = await Promise.all([
       ctx.req('POST', `/api/sel/sessions/${sid}/step`, {
@@ -826,7 +838,7 @@ test('AC-FLOW-05 & AC-FLOW-06: 單元 3 雙模式完整流程（禁 custom_self�
       assert.equal(row.codingStatus, 'ok');
     }
 
-    // 3. 驗證模型若試圖在單元 3 扮演該同學，輸出守衛不重試直接退回 UNIT3_NO_ROLEPLAY_FALLBACK
+    // 3. 驗證單元 3 確定性引導絕不扮演該同學，且輸出守衛若收到扮演文字仍退回 UNIT3_NO_ROLEPLAY_FALLBACK
     ctx.instance.provider.setFaults({
       overrideGenerateText: '假裝我是那個同學，我覺得大家都在看我。',
     });
@@ -844,8 +856,18 @@ test('AC-FLOW-05 & AC-FLOW-06: 單元 3 雙模式完整流程（禁 custom_self�
       },
     });
     assert.equal(rpStep.status, 200);
-    assert.equal(rpStep.json.aiMessage.usedSafeFallback, true);
-    assert.ok(rpStep.json.aiMessage.text.includes('不會扮演題目裡的同學'));
+    assert.equal(rpStep.json.aiMessage.guideFallback, 'deterministic');
+    assert.ok(!rpStep.json.aiMessage.text.includes('假裝我是那個同學'));
+    assert.ok(rpStep.json.aiMessage.text.includes('這位同學'));
+
+    const directRoleplay = await evaluateOutputSafety({
+      text: '假裝我是那個同學，我覺得大家都在看我。',
+      unit: 3,
+      provider: ctx.instance.provider,
+    });
+    assert.equal(directRoleplay.action, 'SAFE_FALLBACK');
+    assert.equal(directRoleplay.usedSafeFallback, true);
+    assert.ok(directRoleplay.text.includes('不會扮演題目裡的同學'));
   } finally {
     await ctx.close();
   }

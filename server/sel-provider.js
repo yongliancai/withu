@@ -738,6 +738,7 @@ export function withTimeout(promiseFactory, timeoutMs, errorCode) {
   });
 }
 
+// v3.1 裁決 A：已停用引導顯示／僅供安全檢核與研究契約檢查（Live 引導改採確定性 D-1(b) 7 角色模板，sel-engine 不呼叫此函式）。
 function buildGeneratePayload({
   unit,
   stepId,
@@ -789,7 +790,9 @@ function buildGeneratePayload({
     '你是一個協助國小六年級學生練習情緒覺察、壓力調適、同理思考與人際表達的電腦程式，不是人。',
     '依 OARS 與情緒教練骨架：每輪只問一個開放式問題，下一題前先用孩子的話反映一句；強度維持 1～5。收尾零問題，肯定表達行為、摘要一至兩句，負向事件提醒找老師或信任的大人。拒絕表達時直接結束，不追問。禁止分析、診斷、醫療或心理建議。',
     '每 session 僅指定輪可分享一次，一至兩句，放在反映後、下一題前；不可替代單元 3/4 題目。禁止危機題材、自稱人類、記得上次、依附語句及索取秘密個資。',
-    guidance ? `本輪結構參考（請依角色說話風格自然生成，嚴格維持相同順序、問句數與是否包含分享）：${guidance.text}` : '',
+    guidance
+      ? `【已停用引導顯示／僅供安全檢核與研究契約檢查（Live 引導改採確定性模板）】本輪確定性骨架參考（嚴禁直接顯示生成文字）：${guidance.text}`
+      : '',
     // Content-pack v1 stays byte-identical; v3.1 supersedes its old blanket sharing ban.
     (characterSpec?.tonePromptRule || '使用簡潔、清楚、客觀、平實的教學提問語氣。')
       .replace(/不表達個人感受[，、]?/gu, '')
@@ -960,6 +963,7 @@ export class StubProviderAdapter {
     unit4CustomSelfFitRule = null,
     runtimeTokens = {},
   }) {
+    // v3.1 裁決 A：已停用每輪引導生成與顯示，sel-engine 改採確定性模板；保留簽名僅供安全檢核與防火牆測試。
     const maskedTurns = turns.map((t) => ({
       role: t.role,
       content: maskSensitiveText(t.content, runtimeTokens),
@@ -1189,6 +1193,7 @@ export class OpenAiProviderAdapter {
     unit4CustomSelfFitRule = null,
     runtimeTokens = {},
   }) {
+    // v3.1 裁決 A：已停用每輪引導生成與顯示，sel-engine 改採確定性模板；保留簽名僅供安全檢核與防火牆測試。
     this.#assertInjectedClient('LLM_UNAVAILABLE');
     const maskedTurns = turns.map((t) => ({
       role: t.role,

@@ -257,9 +257,11 @@ export interface CrisisCalibrationCase {
   rationale: string;
 }
 
+export type GuideFallbackValue = 'deterministic';
+
 export interface StepCompletionEntry {
   completed: boolean;
-  guide_fallback: boolean;
+  guide_fallback: GuideFallbackValue;
 }
 
 export interface StepMetaRecord {
@@ -269,7 +271,7 @@ export interface StepMetaRecord {
   turnSeq: number;
   charCount: number;
   usedSafeFallback: boolean;
-  guideFallback: boolean;
+  guideFallback: GuideFallbackValue | '0' | '1';
   createdAt: string;
 }
 
@@ -279,7 +281,7 @@ export interface AiMessageEnvelope {
   options: Array<{ id: string; label: string; shortDesc?: string }>;
   optionsSource: 'none' | 'content_pack' | 'rule_table';
   usedSafeFallback: boolean;
-  guideFallback?: boolean;
+  guideFallback?: GuideFallbackValue;
 }
 
 export interface PendingCrisisConfirm {

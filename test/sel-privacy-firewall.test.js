@@ -419,11 +419,11 @@ test('AC-PRIV-01, AC-PRIV-02 & AC-LOG-01: 攔截全 4 類呼叫＋金絲雀掃�
     assert.equal(instance.engine.turnStore.has(sid1), false);
     assert.equal(instance.engine.idempotencyCache.hasSession(sid1), false);
 
-    // 驗證 4 類對外呼叫全被攔截且全數符合防火牆規則
+    // 驗證對外呼叫全被攔截且全數符合防火牆規則（v3.1 裁決 A：每輪引導採確定性模板，generate 呼叫數為 0）
     const kinds = new Set(outboundCalls.map((c) => c.kind));
     assert.ok(kinds.has('moderate_input'));
     assert.ok(kinds.has('moderate_output'));
-    assert.ok(kinds.has('generate'));
+    assert.equal(kinds.has('generate'), false);
     assert.ok(kinds.has('classify'));
 
     for (const call of outboundCalls) {
