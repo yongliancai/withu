@@ -475,6 +475,8 @@ textarea {
   margin-bottom: 18px;
 }
 
+.energy-heading { grid-column: 1 / -1; margin: 12px 0 0; color: var(--text); }
+
 .character-card {
   display: flex;
   flex-direction: column;

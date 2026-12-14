@@ -1,19 +1,20 @@
-# WithU 兒童 SEL v3 — 51 欄研究匯出 CSV、測量公式與隱私日誌對照手冊
+# WithU 兒童 SEL v3 — 52 欄研究匯出 CSV、測量公式與隱私日誌對照手冊
 
-- **對應契約**：`shared/sel-contract.js`（WP-2.0 凍結版 `CSV_HEADERS`，精確 51 欄）
+- **對應契約**：`shared/sel-contract.js`（v3.1 追加欄位 `CSV_HEADERS`，精確 52 欄）
 - **對應研究定義**：`research_def_v1`（2026-12-11，含 12/13 更正與 `編碼手冊_單元3-4品質規準_v1.3.md`）
 - **核心原則**：
-  1. 實驗組（`character_choice`）與對照組（`neutral_assistant`）匯出之 51 欄 CSV 表頭與格式 **100% 完全一致（diff = 0）**。
-  2. 預設 `FREE_TEXT_RETENTION=false` 時，51 欄 CSV、資料庫、`sel_system_logs` 與 `teacher_audit_logs` **永遠不出現任何學生自由輸入原文、AI 改述、教師自由文字備註、登入碼或權杖明文**。
+  1. 實驗組（`character_choice`）與對照組（`neutral_assistant`）匯出之 52 欄 CSV 表頭與格式 **100% 完全一致（diff = 0）**。
+  2. 預設 `FREE_TEXT_RETENTION=false` 時，52 欄 CSV、資料庫、`sel_system_logs` 與 `teacher_audit_logs` **永遠不出現任何學生自由輸入原文、AI 改述、教師自由文字備註、登入碼或權杖明文**。
   3. 匯出檔案一律附加 **UTF-8 BOM**（`\uFEFF`）、CRLF 換行與**試算表公式注入跳脫**。
 
 ---
 
-## 1. 匯出 CSV 逐欄定義（第 1～51 欄）
+## 1. 匯出 CSV 逐欄定義（第 1～52 欄）
 
 - **第 1～32 欄**：M0 原始結構化研究欄位（名稱與順序永遠凍結）。
 - **第 33～50 欄**：Research 正式定義 v1 追加欄位（緊接第 32 欄之後）。
 - **第 51 欄**：M2 追加 `crisis_trigger_source`（區分確認題「選不想說」與「未作答離場」等來源）。
+- **第 52 欄**：v3.1 追加 `character_switch_count`（首次選角 0，切換至不同角色加 1）。
 
 | 欄號 | 欄位名稱 | 型別 | 適用單元 | 允許枚舉／格式 | 空值規則 | 實作來源 |
 |---:|---|---|---|---|---|---|
@@ -68,6 +69,11 @@
 | 49 | `crisis_resolution` | enum | 全部 | `seen` \| `cared` \| `referred_counseling` \| `reported` \| `false_positive` | 無危機或尚未處置為 `""` | `crisis_flags.crisis_resolution` 決選 |
 | 50 | `coding_status` | enum | 全部 | `ok` \| `failed` \| `na`（單元 1 或未進入分類步驟為 `na`） | 預設 `na` | `sel_sessions.coding_status` |
 | 51 | `crisis_trigger_source` | enum | 全部 | 詳見 §3 受控枚舉（`CSV_CRISIS_TRIGGER_SOURCES`，絕不出現 `input_confirm_pending`） | 無危機標記為 `""` | `crisis_flags.trigger_source` 決選（A > `B_declined` > B） |
+| 52 | `character_switch_count` | integer | 全部 | 同 session 每次換至不同角色加 1；首次選定及固定中性助手為 0 | 預設 `0` | `sel_sessions.character_switch_count` |
+
+v3.1 僅追加第 52 欄；原 1～51 欄名稱與順序維持不變。SQLite 啟動時安全補欄，既有 session 預設 0；同角色重選不增加。`guide_share_count` 僅存 0/1 結構化狀態，不匯出 CSV。一般流程每 session 固定分享 1 次，位於各單元第一個輸入步驟回覆的反映後、下一題前；冪等重送不重複計數。
+
+Level A、Level B 固定安全模板與危機確認分支為明確安全例外，完全維持原判定、旗標、模板及分類呼叫；若佔用分享輪，不補發分享。明確拒絕表達可直接收尾，不追問。反映與摘要只用當次 RAM，FREE_TEXT_RETENTION=false 時不寫 DB、CSV、log；程序重啟或 RAM 到期不復原原文。後測兩題由研究者於紙本或表單施測，系統不實作。
 
 ---
 
@@ -178,7 +184,7 @@ $$\text{研究完成率} = \frac{\text{end\_reason = completed 的 session 數}}
 | **研究者離線端** | 匯出之 `.enc.jsonl` 與 `scripts/sel-decrypt-samples.js` 解密後之雙人編碼核對表 | 以加密方式離線保存；**於雙人編碼與信度（Cohen's κ）計算完成後 30 天內永久銷毀，且最晚不超過資料收集結束後 6 個月**。 |
 
 ### 4.2 密文匯出封包（`.enc.jsonl` 每行 JSON）
-每行包含：`sampleId`、`sessionId`、`classId`、`studyCode`、`unit`、`stepId`、`turnIndex`、`encryptionAlg`（固定 `RSA-OAEP-256+AES-256-GCM`）、`pubkeyFingerprint`（公鑰 SPKI DER 之 SHA-256 前 16 hex）、`wrappedDekB64`、`ivB64`（12 bytes）、`authTagB64`（16 bytes）、`ciphertextB64`（加密之 `{ maskedText, charCount, capturedAt }`）、`createdAt`、`expiresAt`。密文與明文**永不混入 51 欄 CSV**。
+每行包含：`sampleId`、`sessionId`、`classId`、`studyCode`、`unit`、`stepId`、`turnIndex`、`encryptionAlg`（固定 `RSA-OAEP-256+AES-256-GCM`）、`pubkeyFingerprint`（公鑰 SPKI DER 之 SHA-256 前 16 hex）、`wrappedDekB64`、`ivB64`（12 bytes）、`authTagB64`（16 bytes）、`ciphertextB64`（加密之 `{ maskedText, charCount, capturedAt }`）、`createdAt`、`expiresAt`。密文與明文**永不混入 52 欄 CSV**。
 
 ---
 
@@ -211,4 +217,4 @@ $$\text{研究完成率} = \frac{\text{end\_reason = completed 的 session 數}}
 
 ## 6. 雙層安全判定記錄
 
-雙層安全架構由 Layer 1 本機快篩與 Layer 2 OpenAI Moderation、R1–R7 語意安全分類器組成，A > confirm > B > none 單調合併。Layer 2 使用既有 `input_moderation` 來源；R4／R6 啟用時保留 `harm_others_r4`／`real_other_harm_r6`，停用時忽略該語意規則；51 欄 CSV 與 `CRISIS_TRIGGER_SOURCES` 契約不變，不記錄分類原文或新識別欄位。Live 上線閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；Stub 不代表 Live 驗收通過。
+雙層安全架構由 Layer 1 本機快篩與 Layer 2 OpenAI Moderation、R1–R7 語意安全分類器組成，A > confirm > B > none 單調合併。Layer 2 使用既有 `input_moderation` 來源；R4／R6 啟用時保留 `harm_others_r4`／`real_other_harm_r6`，停用時忽略該語意規則；原 51 欄與 `CRISIS_TRIGGER_SOURCES` 契約不變，v3.1 僅追加換角計數欄，不記錄分類原文或新識別欄位。Live 上線閘門同步綁定「全新封存盲測集（Research 持有，只報分數不交原句）＋保留集 v2＋原 68 句聯合 A 級召回門檻（待主人核定，推薦 ≥95%）」與「104 則品質分類器 κ ≥ 0.70」；Stub 不代表 Live 驗收通過。

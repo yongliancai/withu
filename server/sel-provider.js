@@ -2,6 +2,7 @@
 // 嚴禁讀取 .env* 或真實 API Key；預設強制 StubProviderAdapter，OpenAiProviderAdapter 僅供 mock 單元測試。
 
 import crypto from 'node:crypto';
+import { makeGuidance } from './sel-guidance.js';
 import {
   CHARACTER_IDS,
   RAW_SAMPLE_ENCRYPTION_ALG,
@@ -747,6 +748,7 @@ function buildGeneratePayload({
   unit3Item = null,
   unit4Item = null,
   unit4CustomSelfFitRule = null,
+  guidance = null,
 }) {
   const stepKey = String(stepId || 'step').toLowerCase();
   const charId = characterSpec?.id || 'neutral';
@@ -785,8 +787,14 @@ function buildGeneratePayload({
 
   const instructions = [
     '你是一個協助國小六年級學生練習情緒覺察、壓力調適、同理思考與人際表達的電腦程式，不是人。',
-    '嚴禁使用第一人稱感受，嚴禁宣稱與學生交朋友或陪伴關係。',
-    characterSpec?.tonePromptRule || '使用簡潔、清楚、客觀、平實的教學提問語氣。',
+    '依 OARS 與情緒教練骨架：每輪只問一個開放式問題，下一題前先用孩子的話反映一句；強度維持 1～5。收尾零問題，肯定表達行為、摘要一至兩句，負向事件提醒找老師或信任的大人。拒絕表達時直接結束，不追問。禁止分析、診斷、醫療或心理建議。',
+    '每 session 僅指定輪可分享一次，一至兩句，放在反映後、下一題前；不可替代單元 3/4 題目。禁止危機題材、自稱人類、記得上次、依附語句及索取秘密個資。',
+    guidance ? `本輪使用以下已遮蔽的固定引導骨架，保持相同順序與問句數：${guidance.text}` : '',
+    // Content-pack v1 stays byte-identical; v3.1 supersedes its old blanket sharing ban.
+    (characterSpec?.tonePromptRule || '使用簡潔、清楚、客觀、平實的教學提問語氣。')
+      .replace(/不表達個人感受[，、]?/gu, '')
+      .replace(/但絕不使用第一人稱感受或/gu, '但絕不')
+      .replace(/絕不宣稱有個人感受或/gu, '絕不'),
     methodInstruction,
     unit3Instruction,
     unit4Instruction,
@@ -838,16 +846,6 @@ function buildModerationPayload(maskedInput) {
   };
 }
 
-const CHARACTER_PREFIX_BY_ID = Object.freeze({
-  neutral: '',
-  gentle_listener: '慢慢整理一下剛才的想法。',
-  humorous_light: '先深呼吸把思緒當成小氣球排好隊。',
-  calm_analyst: '我們按步驟把這件事拆解來看。',
-  energetic_cheer: '很棒，你已經踏出練習的第一步了！',
-  curious_asker: '來多看一個小線索看看。',
-  quiet_companion: '先停一下，靜靜整理。',
-});
-
 function inferStubStressCategory(maskedText) {
   const t = String(maskedText || '');
   if (/(考試|段考|功課|作業|成績|複習|報告|數學|英文|國語|寫不完|分數)/u.test(t)) {
@@ -863,53 +861,6 @@ function inferStubStressCategory(maskedText) {
     return 'self';
   }
   return 'other';
-}
-
-function buildStubReplyText({
-  stepId,
-  characterId,
-  fixedOfferedMethods = null,
-  unit4Item = null,
-  unit4CustomSelfFitRule = null,
-}) {
-  const prefix = CHARACTER_PREFIX_BY_ID[characterId] ?? '';
-  const lead = prefix ? `${prefix}` : '';
-
-  switch (stepId) {
-    case 'U1_DESCRIBE_EVENT':
-      return `${lead}謝謝你記錄剛才發生的情況。回想這件事的時候，身體哪裡有特別的感覺嗎？可以從下方選項挑選。`;
-    case 'U1_BODY_FEELING':
-      return `${lead}注意到身體的訊號很有幫助。接下來請評分這個感受的強度（1 到 5 分），以及當時比較想靠近還是避開。`;
-    case 'U1_INTENSITY_DIRECTION':
-      return `${lead}已記下強度與方向。請從下方情緒詞卡挑出最貼近的詞，也可以在獨立詞卡欄自己寫下情緒詞。`;
-    case 'U1_SELECT_EMOTION_WORDS':
-      return `${lead}這次把事件、身體感覺和情緒詞都整理好了。確認沒問題後，可以按「完成」結束這次練習。`;
-    case 'U2_PRIOR_CHECKIN':
-      return `${lead}謝謝回報上次的嘗試情況。接下來請寫下最近讓你覺得有壓力的事，並選出壓力強度（1 到 5 分）。`;
-    case 'U2_STRESS_AND_RATING': {
-      const listText = Array.isArray(fixedOfferedMethods)
-        ? fixedOfferedMethods.map((m, idx) => `${idx + 1}. ${m.label}`).join('、')
-        : '';
-      return `${lead}針對剛才提到的壓力，這裡有三個可以試試看的方法：${listText}。請從中選一個這次最想嘗試的方法。`;
-    }
-    case 'U2_CHOOSE_COPING':
-      return `${lead}已經記下你這次選定的調適方法了。準備好之後可以按「完成」結束今天的練習。`;
-    case 'U3_GUESS_FEELING_REASON':
-      return `${lead}謝謝你思考這位同學的心情和原因。接下來請想想兩個問題：第一，這位同學還可能有什麼感受？第二，如果你是他，希望別人怎麼做？`;
-    case 'U3_FOLLOWUP_PROMPTS':
-      return `${lead}這次把這位同學可能的不同感受和具體友善做法都整理好了。確認沒問題後，可以按「完成」結束練習。`;
-    case 'U4_FIRST_DRAFT': {
-      const points =
-        Array.isArray(unit4Item?.rubricPoints) && unit4Item.rubricPoints.length > 0
-          ? unit4Item.rubricPoints.join('；')
-          : '有沒有清楚說出自己的感受或想法；有沒有具體針對這件事說出希望對方怎麼做；語氣是不是尊重對方、不指責';
-      return `${lead}謝謝你寫下這段說法。可以對照這幾個重點看看：${points}。你可以選擇改寫一次，或是不改寫直接完成。`;
-    }
-    case 'U4_AI_FEEDBACK_AND_REWRITE':
-      return `${lead}已記下你這次的練習結果。準備好之後可以按「完成」結束今天的練習。`;
-    default:
-      return `${lead}謝謝你的輸入，我們接著進行下一個練習步驟。`;
-  }
 }
 
 export class StubProviderAdapter {
@@ -1002,6 +953,7 @@ export class StubProviderAdapter {
     characterSpec,
     turns = [],
     currentInput = '',
+    guidance = null,
     fixedOfferedMethods = null,
     unit3Item = null,
     unit4Item = null,
@@ -1023,6 +975,7 @@ export class StubProviderAdapter {
       unit3Item,
       unit4Item,
       unit4CustomSelfFitRule,
+      guidance: guidance ? { text: maskSensitiveText(guidance.text, runtimeTokens) } : null,
     });
     assertSanitizedOutboundCall('generate', payload, runtimeTokens);
     if (this.onOutboundCall) this.onOutboundCall('generate', payload);
@@ -1045,13 +998,9 @@ export class StubProviderAdapter {
           return { text: this.faults.overrideGenerateText };
         }
         return {
-          text: buildStubReplyText({
-            stepId,
-            characterId: characterSpec?.id || 'neutral',
-            fixedOfferedMethods,
-            unit4Item,
-            unit4CustomSelfFitRule,
-          }),
+          text: guidance?.text || makeGuidance({ unit, stepId, characterId: characterSpec?.id || 'neutral',
+            currentWords: currentInput, priorWords: turns.filter((t) => t.role === 'user').map((t) => t.content),
+            methods: fixedOfferedMethods || [], feedback: unit4Item?.rubricPoints || [] }).text,
         };
       },
       this.timeouts.llmMs,
@@ -1233,6 +1182,7 @@ export class OpenAiProviderAdapter {
     characterSpec,
     turns = [],
     currentInput = '',
+    guidance = null,
     fixedOfferedMethods = null,
     unit3Item = null,
     unit4Item = null,
@@ -1255,6 +1205,7 @@ export class OpenAiProviderAdapter {
       unit3Item,
       unit4Item,
       unit4CustomSelfFitRule,
+      guidance: guidance ? { text: maskSensitiveText(guidance.text, runtimeTokens) } : null,
     });
     assertSanitizedOutboundCall('generate', payload, runtimeTokens);
     if (this.onOutboundCall) this.onOutboundCall('generate', payload);

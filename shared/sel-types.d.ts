@@ -281,6 +281,9 @@ export interface SelSessionState {
   modeSnapshot: ClassMode;
   configVersion: string;
   characterId: CharacterId;
+  characterSwitchCount: number;
+  guideShareCount: number;
+  closingText?: string; // completion response only; never persisted or restored
   scenarioOrItemId: string;
   status: SessionStatus;
   endReason: EndReason | null;

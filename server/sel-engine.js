@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import {
   CUSTOM_SELF_SCENARIO_ID,
+  CHARACTER_ENERGY_GROUPS,
   FIXED_TEXTS,
   PRIOR_FIRST_TIME_NONE,
   TERMINAL_SESSION_STATUSES,
@@ -19,6 +20,7 @@ import {
   classifyUnit4Quality,
 } from './sel-classifier.js';
 import { encryptMaskedSample, maskSensitiveText } from './sel-provider.js';
+import { makeGuidance, isExplicitDecline } from './sel-guidance.js';
 
 const TERMINAL_SET = new Set(TERMINAL_SESSION_STATUSES);
 const SYSTEM_ERROR_CODES = new Set(['MODERATION_UNAVAILABLE', 'LLM_UNAVAILABLE', 'INTERNAL_ERROR']);
@@ -35,7 +37,7 @@ function mergeCrisisLevel(current, incoming) {
 const STEP_STATIC_PROMPTS = Object.freeze({
   U1_DESCRIBE_EVENT: {
     title: '步驟 1：說說發生了什麼事',
-    promptText: '請用自己的話簡單描述剛才或最近發生的一件事。',
+    promptText: '那時候發生了什麼事？',
   },
   U1_BODY_FEELING: {
     title: '步驟 2：察覺身體感覺',
@@ -43,11 +45,11 @@ const STEP_STATIC_PROMPTS = Object.freeze({
   },
   U1_INTENSITY_DIRECTION: {
     title: '步驟 3：感受強度與方向',
-    promptText: '這個感受有多強（1 到 5 分）？當時比較想靠近還是避開？',
+    promptText: '請用 1～5 分和靠近或避開，描述這份感受的強度與方向？',
   },
   U1_SELECT_EMOTION_WORDS: {
     title: '步驟 4：挑選與自寫情緒詞',
-    promptText: '從情緒詞卡選出最貼近的詞，也可以在獨立詞卡欄一格寫一個情緒詞。',
+    promptText: '哪些情緒詞最貼近你的感受？',
   },
   U1_READY_TO_FINISH: {
     title: '步驟 5：完成練習',
@@ -55,15 +57,15 @@ const STEP_STATIC_PROMPTS = Object.freeze({
   },
   U2_PRIOR_CHECKIN: {
     title: '步驟 1：上次方法回報',
-    promptText: '上次選的方法有試試看嗎？結果如何？（如果是第一次，請選「第一次使用」）',
+    promptText: '關於上次方法的嘗試經過，你想怎麼描述？第一次使用可選「第一次使用」。',
   },
   U2_STRESS_AND_RATING: {
     title: '步驟 2：說說最近的壓力',
-    promptText: '請寫下最近讓你覺得有壓力的事，並選出壓力強度（1 到 5 分）。',
+    promptText: '最近的壓力事件與它的 1～5 分強度，你會怎麼描述？',
   },
   U2_CHOOSE_COPING: {
     title: '步驟 3：選擇一個調適方法',
-    promptText: '請從系統提供的 3 個調適方法中，選一個這次最想試試看的方法。',
+    promptText: '這三個方法中，你想選哪一個來試試看？',
   },
   U2_READY_TO_FINISH: {
     title: '步驟 4：完成練習',
@@ -71,11 +73,11 @@ const STEP_STATIC_PROMPTS = Object.freeze({
   },
   U3_GUESS_FEELING_REASON: {
     title: '步驟 1：猜猜這位同學的感受與原因',
-    promptText: '請從情緒詞卡挑出最多 5 個這位同學可能有的感受，並寫下為什麼會有這樣的感受。',
+    promptText: '你會怎麼描述這位同學的感受與原因？從詞卡挑出最多 5 個感受。',
   },
   U3_FOLLOWUP_PROMPTS: {
     title: '步驟 2：再多想一步',
-    promptText: '請想想兩個問題：這位同學還可能有什麼感受？如果你是他，希望別人怎麼做？',
+    promptText: '從其他可能的感受與希望得到的幫助來看，你會怎麼補充這位同學的想法？',
   },
   U3_READY_TO_FINISH: {
     title: '步驟 3：完成練習',
@@ -87,7 +89,7 @@ const STEP_STATIC_PROMPTS = Object.freeze({
   },
   U4_AI_FEEDBACK_AND_REWRITE: {
     title: '步驟 2：看看回饋並決定是否改寫',
-    promptText: '你可以參考回饋改寫一次，也可以選擇不改寫直接完成。',
+    promptText: '看過回饋後，你想怎麼調整說法或選擇直接完成？',
   },
   U4_READY_TO_FINISH: {
     title: '步驟 3：完成練習',
@@ -133,6 +135,7 @@ export class InMemoryTurnStore {
       sampleTurnIndex: 0,
       u3Draft: null,
       u4CustomScenarioText: '',
+      guidanceWords: [],
       expiresAtMs: this.#computeExpiresAtMs(sessionExpiresAtIso),
     };
     this.map.set(sessionId, entry);
@@ -416,6 +419,8 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       modeSnapshot: session.modeSnapshot,
       configVersion: session.configVersion,
       characterId: session.characterId,
+      characterSwitchCount: session.characterSwitchCount,
+      guideShareCount: session.guideShareCount,
       scenarioOrItemId: session.scenarioOrItemId,
       status: session.status,
       endReason: session.endReason,
@@ -668,6 +673,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         illustrationAsset,
         toneLabel,
       })),
+      characterEnergyGroups: CHARACTER_ENERGY_GROUPS,
       unitConfig: {
         unit: cls.activeUnit,
         allowCustomSelf: cls.activeUnit !== 3,
@@ -849,6 +855,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
 
     const updated = db.updateSelSession(settled.id, {
       characterId: charSpec.id,
+      characterSwitchCount: settled.characterSwitchCount + (settled.characterId !== charSpec.id ? 1 : 0),
       lastActivityAt: formatTaipeiIso(config.now()),
     });
     return buildSessionState(updated);
@@ -1010,7 +1017,29 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       let u3FollowupData = null;
       let u4SpeechData = null;
 
-      if (session.unit === 1) {
+      const freeTextFields = ['text', 'reasonText', 'followup1Text', 'followup2Text', 'altEmotionText', 'helpfulActionText', 'customScenarioText'];
+      const declined = freeTextFields.some((key) => isExplicitDecline(payload[key]));
+      if (declined) {
+        // Explicit refusal ends the exercise without asking the same or another question.
+        // The unchanged input-safety pipeline below still evaluates all supplied words.
+        textToModerate = freeTextFields.map((key) => payload[key]).filter((v) => typeof v === 'string').join('\n');
+        if (session.unit === 1) selectedCareCheckWordIds = payload.selectedEmotionWordIds || [];
+        // Preserve the existing quality-classifier inputs for refusal text too.
+        if (session.unit === 3 && stepId === 'U3_FOLLOWUP_PROMPTS') {
+          u3FollowupData = {
+            followup1Alt: payload.followup1Text ?? payload.altEmotionText ?? payload.text ?? '',
+            followup2Action: payload.followup2Text ?? payload.helpfulActionText ?? payload.text ?? '',
+          };
+        }
+        if (session.unit === 4 && (stepId === 'U4_FIRST_DRAFT' || payload.didRewrite !== false)) {
+          u4SpeechData = { draftType: stepId === 'U4_FIRST_DRAFT' ? 'first' : 'rewrite',
+            studentSpeech: payload.text || '',
+            customScenarioText: session.scenarioOrItemId === CUSTOM_SELF_SCENARIO_ID ? payload.customScenarioText || '' : '',
+          };
+        }
+        addedChars = countResearchChars(textToModerate);
+        nextStep = UNIT_STEPS[session.unit].at(-1);
+      } else if (session.unit === 1) {
         if (stepId === 'U1_DESCRIBE_EVENT') {
           if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2000) {
             throw new SelError('INVALID_PAYLOAD', undefined, { field: 'payload.text' });
@@ -1549,6 +1578,27 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       // 6 & 7. 對話生成與輸出審核（B 級直接採用固定安全引導模板，絕不外洩或重試模型）
       let aiMessage;
       const ramEntry = turnStore.get(session.id);
+      const selectedLabels = [
+        ...(payload.bodyFeelingIds || []).map((id) => pack.unit1.bodyFeelings.find((b) => b.id === id)?.label),
+        ...(payload.selectedEmotionWordIds || []).map((id) => pack.emotionWordBank.find((w) => w.id === id)?.label),
+        ...(payload.intensity ? [`強度 ${payload.intensity} 分，${payload.direction === 'approach' ? '靠近' : '避開'}`] : []),
+        ...(payload.chosenCopingMethodId ? [pack.unit2.copingMethods.find((m) => m.id === payload.chosenCopingMethodId)?.label] : []),
+        ...(payload.priorMethodId === PRIOR_FIRST_TIME_NONE ? ['第一次使用'] : []),
+        ...(payload.priorMethodId && payload.priorMethodId !== PRIOR_FIRST_TIME_NONE ? [
+          pack.unit2.copingMethods.find((m) => m.id === payload.priorMethodId)?.label,
+          { yes: '有試過', no: '還沒試過', first_time: '第一次使用' }[payload.triedPriorMethod],
+          { helped: '有幫助', a_little: '有一點幫助', not_helped: '沒有幫助', na: '尚無結果' }[payload.priorOutcome],
+        ] : []),
+        ...(payload.didRewrite === false ? ['這次不改寫'] : []),
+      ].filter(Boolean);
+      const guidance = makeGuidance({
+        unit: session.unit, stepId, characterId: session.characterId,
+        shareCount: session.guideShareCount, declined,
+        currentWords: [textToModerate, ...selectedLabels].filter(Boolean).join('，'),
+        // Safety-branch words must never be quoted into later normal guidance.
+        priorWords: ramEntry?.guidanceWords || [],
+        methods: fixedOfferedMethods || [], feedback: u4Item?.rubricPoints || [],
+      });
       if (levelBFallbackText) {
         aiMessage = {
           text: levelBFallbackText,
@@ -1566,6 +1616,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             characterSpec,
             turns: ramEntry ? ramEntry.turns : [],
             currentInput: textToModerate,
+            guidance,
             fixedOfferedMethods,
             unit3Item: u3Item,
             unit4Item: u4Item,
@@ -1588,6 +1639,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
             unit: session.unit,
             provider,
             runtimeTokens,
+            guidance,
           });
         } catch (err) {
           if (err instanceof SelError && err.code === 'MODERATION_UNAVAILABLE') {
@@ -1627,6 +1679,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
       };
       const updated = db.updateSelSession(session.id, {
         currentStep: nextStep,
+        guideShareCount: session.guideShareCount + (!levelBFallbackText && aiMessage.text === guidance.text && guidance.shareText ? 1 : 0),
         stepCompletion: nextStepCompletion,
         studentTotalChars: session.studentTotalChars + addedChars,
         crisisTriggered: nextCrisisTriggered,
@@ -1651,6 +1704,9 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         userText: textToModerate,
         aiMessage,
       });
+      if (!levelBFallbackText && !declined) {
+        activeRam.guidanceWords.push([textToModerate, ...selectedLabels].filter(Boolean).join('，'));
+      }
       if (u3Step1Draft) activeRam.u3Draft = u3Step1Draft;
       if (u4SpeechData?.customScenarioText) {
         activeRam.u4CustomScenarioText = u4SpeechData.customScenarioText;
@@ -2033,6 +2089,14 @@ export function createSelEngine({ db, config, provider, logger = null }) {
           }
         : session.unitMetrics;
 
+      // Return the already-audited closing once, then erase RAM. Terminal reloads
+      // never recover child words. Safety sessions retain their original response.
+      const closingRam = turnStore.get(session.id);
+      const closingText = session.crisisTriggered ? null : canFinishDirectlyInU4NoRewrite
+        ? makeGuidance({ unit: 4, stepId: 'U4_AI_FEEDBACK_AND_REWRITE', characterId: session.characterId,
+            currentWords: '這次不改寫', priorWords: closingRam?.guidanceWords || [] }).text
+        : closingRam?.lastAiMessage?.text || null;
+
       const updated = db.updateSelSession(session.id, {
         status: 'COMPLETED',
         endReason: 'completed',
@@ -2045,7 +2109,7 @@ export function createSelEngine({ db, config, provider, logger = null }) {
         endedAt: nowIso,
       });
       clearSessionRam(session.id);
-      return buildSessionState(updated);
+      return { ...buildSessionState(updated), ...(closingText ? { closingText } : {}) };
     }
 
     // action === 'leave_early'（涵蓋 ACTIVE 與 AWAITING_CRISIS_CONFIRM）

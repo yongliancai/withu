@@ -34,6 +34,12 @@ export const CHARACTER_IDS = Object.freeze([
   'quiet_companion',
 ]);
 
+export const CHARACTER_ENERGY_GROUPS = deepFreeze([
+  { label: '高活力', ids: ['energetic_cheer', 'humorous_light'] },
+  { label: '中活力', ids: ['curious_asker', 'gentle_listener'] },
+  { label: '低活力', ids: ['calm_analyst', 'quiet_companion'] },
+]);
+
 export const SESSION_STATUSES = Object.freeze([
   'ACTIVE',
   'AWAITING_CRISIS_CONFIRM',
@@ -210,7 +216,7 @@ export const ERROR_CODES = deepFreeze({
   LLM_UNAVAILABLE: { code: 'LLM_UNAVAILABLE', status: 503, retryable: true },
 });
 
-// 精確 1～51 欄表頭（原第 1～50 欄順序與名稱完全不動，第 51 欄嚴格追加 crisis_trigger_source）
+// v3.1 精確 52 欄：原 1～51 欄名稱與順序不動，第 52 欄追加 character_switch_count。
 export const CSV_HEADERS = Object.freeze([
   'session_id',
   'config_version',
@@ -263,6 +269,7 @@ export const CSV_HEADERS = Object.freeze([
   'crisis_resolution',
   'coding_status',
   'crisis_trigger_source',
+  'character_switch_count',
 ]);
 
 // M2 家長同意後 10% 原文抽樣、信封加密匯出與到期銷毀受控常數（預設 FREE_TEXT_RETENTION=false）
@@ -379,7 +386,7 @@ export const LIMITS = Object.freeze({
 });
 
 export const FIXED_TEXTS = deepFreeze({
-  DISCLAIMER: '這是電腦程式，不是人',
+  DISCLAIMER: 'AI 角色',
   NO_REAL_NAME_REMINDER: '請不要寫同學或老師的真實姓名',
   CRISIS_STOP: '請告訴老師',
   CRISIS_REMINDER: '記得找老師聊聊喔',

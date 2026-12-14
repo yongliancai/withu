@@ -550,7 +550,7 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 51 欄表頭兩模式零差異、第 51 
     // 兩模式 51 欄表頭完全零差異，第 51 欄為 crisis_trigger_source
     assert.equal(expLines[0], ctrlLines[0]);
     const headers = expLines[0].split(',');
-    assert.equal(headers.length, 51);
+    assert.equal(headers.length, 52);
     assert.equal(headers[50], 'crisis_trigger_source');
     assert.deepEqual(headers, [...CSV_HEADERS]);
     assert.ok(expLines[1].includes('research_def_v1'));
@@ -662,7 +662,7 @@ test('AC-CSV-01, AC-CSV-02 & AC-CSV-03: 51 欄表頭兩模式零差異、第 51 
         } else cur += ch;
       }
       cells.push(cur);
-      assert.equal(cells.length, 51);
+      assert.equal(cells.length, 52);
       const map = {};
       hdrs.forEach((h, i) => {
         map[h] = cells[i];

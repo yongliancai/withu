@@ -977,7 +977,7 @@ test('M2-R1-SUGG-3: R4／R6 命中時於 crisis_flags.categories_json 明確寫�
     });
     assert.equal(csvRes.status, 200);
     const headerLine = csvRes.text.replace(/^\uFEFF/, '').split(/\r?\n/)[0];
-    assert.equal(headerLine.split(',').length, 51, 'CSV 表頭必須嚴格維持 51 欄');
+    assert.equal(headerLine.split(',').length, 52, 'CSV 表頭保留原 51 欄並追加換角次數');
   } finally {
     await ctx.close();
   }

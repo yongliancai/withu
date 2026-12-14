@@ -9,7 +9,7 @@ const UNIT3_MAX_EMOTION_CARDS = 5;
 const RESEARCH_CHAR_RE = /[\p{L}\p{N}]/u;
 
 const FIXED_TEXTS = Object.freeze({
-  DISCLAIMER: '這是電腦程式，不是人',
+  DISCLAIMER: 'AI 角色',
   NO_REAL_NAME: '請不要寫同學或老師的真實姓名',
   CRISIS_STOP: '請告訴老師',
   CRISIS_REMINDER: '記得找老師聊聊喔',
@@ -653,7 +653,7 @@ function applySessionState(session, options = {}) {
     clearAllSessionIdemKeys(session.sessionId);
     renderEndedScreen(
       '太棒了，你完成這次練習了！',
-      '謝謝你花時間整理自己的想法與感受。你可以回到首頁休息，或依老師安排繼續下一次練習。'
+      session.closingText?.replace('按「完成」結束這次練習。', '') || '謝謝你花時間整理自己的想法與感受。你可以回到首頁休息，或依老師安排繼續下一次練習。'
     );
     return;
   }
@@ -821,7 +821,7 @@ function renderLobby() {
     title.textContent = neutralSpec.name || '學習助手';
     const desc = document.createElement('div');
     desc.className = 'character-tone';
-    desc.textContent = '由學習助手陪你一步一步完成今天的練習（這是電腦程式，不是人）。';
+    desc.textContent = '由 AI 角色學習助手引導你一步一步完成今天的練習。';
     info.appendChild(title);
     info.appendChild(desc);
     els.neutralGuideCard.appendChild(info);
@@ -944,7 +944,13 @@ function renderFilteredU4ScenarioCards(allOptions) {
 
 function renderCharacterGrid(characters) {
   els.characterGrid.textContent = '';
-  for (const ch of characters) {
+  const groups = (state.me.characterEnergyGroups || []).map(({ label, ids }) => [label, ids]);
+  for (const [label, ids] of groups) {
+    const heading = document.createElement('h3');
+    heading.className = 'energy-heading';
+    heading.textContent = label;
+    els.characterGrid.appendChild(heading);
+  for (const ch of ids.map((id) => characters.find((ch) => ch.id === id)).filter(Boolean)) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'character-card';
@@ -958,6 +964,10 @@ function renderCharacterGrid(characters) {
     nameEl.className = 'character-name';
     nameEl.textContent = ch.name;
     btn.appendChild(nameEl);
+    const aiLabel = document.createElement('span');
+    aiLabel.className = 'badge badge--blue';
+    aiLabel.textContent = 'AI 角色';
+    btn.appendChild(aiLabel);
 
     if (ch.toneLabel) {
       const toneEl = document.createElement('span');
@@ -971,6 +981,7 @@ function renderCharacterGrid(characters) {
       renderCharacterGrid(characters);
     });
     els.characterGrid.appendChild(btn);
+  }
   }
 }
 
@@ -1238,9 +1249,19 @@ function renderSessionView() {
   }
 
   els.sessionStepTitle.textContent = session.currentPrompt?.title || getDefaultStepTitle(session.currentStep);
-  els.sessionStepPrompt.textContent = session.currentPrompt?.promptText || '';
+  // The AI bubble already contains the round's one question.
+  els.sessionStepPrompt.textContent = aiText ? '' : session.currentPrompt?.promptText || '';
 
   els.stepBody.textContent = '';
+  if (!session.currentStep.endsWith('_READY_TO_FINISH')) {
+    const skip = document.createElement('button');
+    skip.type = 'button';
+    skip.className = 'btn btn--ghost btn--sm';
+    skip.id = 'btn-decline';
+    skip.textContent = '不想說，先結束';
+    skip.addEventListener('click', () => submitStepPayload(session.currentStep, { text: '不想說' }));
+    els.stepBody.appendChild(skip);
+  }
   switch (session.currentStep) {
     case 'U1_DESCRIBE_EVENT':
       renderU1DescribeEvent();
@@ -1296,11 +1317,11 @@ function renderSessionView() {
 function getDefaultStepTitle(stepId) {
   const map = {
     U1_DESCRIBE_EVENT: '步驟 1：說說發生了什麼事',
-    U1_BODY_FEELING: '步驟 2：身體哪裡有感覺？',
-    U1_INTENSITY_DIRECTION: '步驟 3：這份感覺有多強？想靠近還是避開？',
+    U1_BODY_FEELING: '步驟 2：察覺身體感覺',
+    U1_INTENSITY_DIRECTION: '步驟 3：感受強度與方向',
     U1_SELECT_EMOTION_WORDS: '步驟 4：幫情緒找名字（選詞與自寫詞卡）',
     U1_READY_TO_FINISH: '完成單元 1 練習',
-    U2_PRIOR_CHECKIN: '步驟 1：本堂獨立回報（上次方法試過了嗎？）',
+    U2_PRIOR_CHECKIN: '步驟 1：本堂獨立回報',
     U2_STRESS_AND_RATING: '步驟 2：最近讓你覺得有壓力的事',
     U2_CHOOSE_COPING: '步驟 3：從 3 個調適方法中選 1 個',
     U2_READY_TO_FINISH: '完成單元 2 練習',
@@ -1323,7 +1344,15 @@ function createSubmitRow(label, onSubmit) {
   btn.className = 'btn btn--primary';
   btn.id = 'btn-step-submit';
   btn.textContent = label;
-  btn.addEventListener('click', onSubmit);
+  btn.addEventListener('click', () => {
+    const words = [...els.stepBody.querySelectorAll('textarea')].map((input) => input.value.trim()).filter(Boolean);
+    const refused = words.find((text) => /^(?:我)?(?:現在|這次|暫時)?(?:不想說|不想講|不想回答|不願意說|不要說|跳過)[。！!\s]*$/u.test(text));
+    if (refused && state.session) {
+      submitStepPayload(state.session.currentStep, { text: refused, customScenarioText: words.filter((text) => text !== refused).join('\n') });
+      return;
+    }
+    onSubmit();
+  });
   row.appendChild(btn);
   return { row, btn };
 }
@@ -1599,7 +1628,7 @@ function renderU1BodyFeeling() {
 
   const label = document.createElement('p');
   label.className = 'field-label';
-  label.textContent = '回想剛才那件事，身體有哪些感覺？（可複選，至少選 1 個）';
+  label.textContent = '身體感覺（可複選）';
   els.stepBody.appendChild(label);
 
   const grid = document.createElement('div');
@@ -1631,7 +1660,7 @@ function renderU1BodyFeeling() {
   const noteLabel = document.createElement('label');
   noteLabel.className = 'field-label';
   noteLabel.htmlFor = 'u1-body-extra';
-  noteLabel.textContent = '還有其他身體感覺想補充嗎？（選填）';
+  noteLabel.textContent = '補充身體感覺（選填）';
   const noteInput = document.createElement('textarea');
   noteInput.id = 'u1-body-extra';
   noteInput.className = 'textarea';
@@ -1661,7 +1690,7 @@ function renderU1IntensityDirection() {
 
   const q1 = document.createElement('p');
   q1.className = 'field-label';
-  q1.textContent = '1. 這份感覺現在有多強烈？（1 分最輕微，5 分最強烈）';
+  q1.textContent = '感受強度（1 分最輕微，5 分最強烈）';
   els.stepBody.appendChild(q1);
 
   const scaleGrid = document.createElement('div');
@@ -1698,7 +1727,7 @@ function renderU1IntensityDirection() {
 
   const q2 = document.createElement('p');
   q2.className = 'field-label';
-  q2.textContent = '2. 遇到這件事時，你比較想「靠近」還是「避開」？';
+  q2.textContent = '感受方向：靠近或避開';
   els.stepBody.appendChild(q2);
 
   const dirGrid = document.createElement('div');
@@ -1956,7 +1985,7 @@ function renderU2PriorCheckin() {
   const q1Label = document.createElement('label');
   q1Label.className = 'field-label';
   q1Label.htmlFor = 'u2-prior-method';
-  q1Label.textContent = '1. 上次練習時，你選了哪一個調適方法？';
+  q1Label.textContent = '上次選的方法';
 
   const selectMethod = document.createElement('select');
   selectMethod.id = 'u2-prior-method';
@@ -1982,7 +2011,7 @@ function renderU2PriorCheckin() {
 
   const q2Label = document.createElement('p');
   q2Label.className = 'field-label';
-  q2Label.textContent = '2. 你後來有試試看那個方法嗎？';
+  q2Label.textContent = '上次嘗試情況';
   followBox.appendChild(q2Label);
 
   const triedGroup = document.createElement('div');
@@ -2016,7 +2045,7 @@ function renderU2PriorCheckin() {
   outcomeBox.className = 'hidden';
   const q3Label = document.createElement('p');
   q3Label.className = 'field-label';
-  q3Label.textContent = '3. 試過之後覺得效果如何？';
+  q3Label.textContent = '嘗試後的效果';
   outcomeBox.appendChild(q3Label);
 
   const outcomeGroup = document.createElement('div');
@@ -2066,7 +2095,7 @@ function renderU2PriorCheckin() {
   const extraLabel = document.createElement('label');
   extraLabel.className = 'field-label';
   extraLabel.htmlFor = 'u2-prior-text';
-  extraLabel.textContent = '想補充一句上次嘗試的心得嗎？（選填）';
+  extraLabel.textContent = '上次嘗試的心得（選填）';
   const extraInput = document.createElement('textarea');
   extraInput.id = 'u2-prior-text';
   extraInput.className = 'textarea';
@@ -2108,7 +2137,7 @@ function renderU2StressAndRating() {
   const label = document.createElement('label');
   label.className = 'field-label';
   label.htmlFor = 'u2-stress-text';
-  label.textContent = '1. 最近讓你覺得有壓力或煩惱的事情是什麼？（請不要寫真實姓名）';
+  label.textContent = '壓力或煩惱的事件（請不要寫真實姓名）';
 
   const textarea = document.createElement('textarea');
   textarea.id = 'u2-stress-text';
@@ -2130,7 +2159,7 @@ function renderU2StressAndRating() {
 
   const q2 = document.createElement('p');
   q2.className = 'field-label';
-  q2.textContent = '2. 這件事帶給你的壓力有多大？（1 分很小，5 分非常大）';
+  q2.textContent = '壓力強度（1 分很小，5 分非常大）';
   els.stepBody.appendChild(q2);
 
   const scaleGrid = document.createElement('div');
@@ -2236,7 +2265,7 @@ function renderU2ChooseCoping() {
   const noteLabel = document.createElement('label');
   noteLabel.className = 'field-label';
   noteLabel.htmlFor = 'u2-coping-plan';
-  noteLabel.textContent = '打算什麼時候試試看這個方法？（選填）';
+  noteLabel.textContent = '預計嘗試的時間（選填）';
   const noteInput = document.createElement('textarea');
   noteInput.id = 'u2-coping-plan';
   noteInput.className = 'textarea';
@@ -2295,7 +2324,7 @@ function renderU3GuessFeelingReason() {
 
   const q1Label = document.createElement('span');
   q1Label.className = 'field-label';
-  q1Label.textContent = `1. 你覺得這位同學現在可能有哪些情緒？（最多選 ${UNIT3_MAX_EMOTION_CARDS} 詞卡）`;
+  q1Label.textContent = `可能的情緒（最多選 ${UNIT3_MAX_EMOTION_CARDS} 詞卡）`;
 
   const countBadge = document.createElement('span');
   countBadge.id = 'u3-selected-count';
@@ -2494,7 +2523,7 @@ function renderU3GuessFeelingReason() {
   const reasonLabel = document.createElement('label');
   reasonLabel.className = 'field-label';
   reasonLabel.htmlFor = 'u3-reason-text';
-  reasonLabel.textContent = '2. 你為什麼覺得這位同學會有這些感受？（請不要寫真實姓名）';
+  reasonLabel.textContent = '感受的原因（請不要寫真實姓名）';
 
   const reasonTextarea = document.createElement('textarea');
   reasonTextarea.id = 'u3-reason-text';
@@ -2547,7 +2576,7 @@ function renderU3FollowupPrompts() {
   const label1 = document.createElement('label');
   label1.className = 'field-label';
   label1.htmlFor = 'u3-other-feelings';
-  label1.textContent = '追問 1：除了剛才想到的，這位同學心裡可能還有什麼「其他情緒或想法」？';
+  label1.textContent = '補充：其他可能的情緒或想法';
 
   const input1 = document.createElement('textarea');
   input1.id = 'u3-other-feelings';
@@ -2572,7 +2601,7 @@ function renderU3FollowupPrompts() {
   const label2 = document.createElement('label');
   label2.className = 'field-label';
   label2.htmlFor = 'u3-wish-others-do';
-  label2.textContent = '追問 2：你覺得這時候，這位同學可能希望別人怎麼對待他或怎麼幫他？';
+  label2.textContent = '補充：希望別人提供的幫助';
 
   const input2 = document.createElement('textarea');
   input2.id = 'u3-wish-others-do';
@@ -2592,7 +2621,7 @@ function renderU3FollowupPrompts() {
   field2.appendChild(counter2);
   els.stepBody.appendChild(field2);
 
-  const { row } = createSubmitRow('送出兩個追問回答', () => {
+  const { row } = createSubmitRow('送出補充想法', () => {
     const otherFeelingsText = input1.value.trim();
     const wishOthersDoText = input2.value.trim();
     if (!otherFeelingsText) {
@@ -2611,7 +2640,7 @@ function renderU3FollowupPrompts() {
         followup1Text: otherFeelingsText,
         followup2Text: wishOthersDoText,
       },
-      '送出兩個追問回答'
+      '送出補充想法'
     );
   });
   els.stepBody.appendChild(row);
@@ -2816,7 +2845,7 @@ function renderU4FeedbackAndRewrite() {
   const branchHeading = document.createElement('p');
   branchHeading.className = 'field-label';
   branchHeading.style.marginTop = '18px';
-  branchHeading.textContent = '看完回饋後，接下來你想選哪一個？';
+  branchHeading.textContent = '接下來的選擇';
   els.stepBody.appendChild(branchHeading);
 
   const branchGrid = document.createElement('div');

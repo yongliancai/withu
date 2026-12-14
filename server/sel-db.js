@@ -233,6 +233,8 @@ export function createSelDb({
       unit INTEGER NOT NULL CHECK(unit IN (1, 2, 3, 4)),
       config_version TEXT NOT NULL,
       character_id TEXT NOT NULL,
+      character_switch_count INTEGER NOT NULL DEFAULT 0 CHECK(character_switch_count >= 0),
+      guide_share_count INTEGER NOT NULL DEFAULT 0 CHECK(guide_share_count IN (0, 1)),
       scenario_or_item_id TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN (
         'ACTIVE',
@@ -367,6 +369,15 @@ export function createSelDb({
     CREATE INDEX IF NOT EXISTS idx_raw_samples_class_unit ON sel_raw_coding_samples(class_id, unit);
   `);
 
+  // v3.1 additive migration: only structural counters, never child words.
+  const sessionCols = sqlite.prepare('PRAGMA table_info(sel_sessions)').all().map((c) => c.name);
+  if (!sessionCols.includes('character_switch_count')) {
+    sqlite.exec('ALTER TABLE sel_sessions ADD COLUMN character_switch_count INTEGER NOT NULL DEFAULT 0 CHECK(character_switch_count >= 0)');
+  }
+  if (!sessionCols.includes('guide_share_count')) {
+    sqlite.exec('ALTER TABLE sel_sessions ADD COLUMN guide_share_count INTEGER NOT NULL DEFAULT 0 CHECK(guide_share_count IN (0, 1))');
+  }
+
   // 既有舊 DB 安全補欄：students.parent_sampling_consent
   const studentCols = sqlite.prepare('PRAGMA table_info(students)').all().map((c) => c.name);
   if (!studentCols.includes('parent_sampling_consent')) {
@@ -436,6 +447,8 @@ export function createSelDb({
       unit: row.unit,
       configVersion: row.config_version,
       characterId: row.character_id,
+      characterSwitchCount: row.character_switch_count,
+      guideShareCount: row.guide_share_count,
       scenarioOrItemId: row.scenario_or_item_id,
       status: row.status,
       endReason: row.end_reason || null,
@@ -952,6 +965,8 @@ export function createSelDb({
       if (!existing) return null;
       const next = {
         characterId: patch.characterId ?? existing.characterId,
+        characterSwitchCount: patch.characterSwitchCount ?? existing.characterSwitchCount,
+        guideShareCount: patch.guideShareCount ?? existing.guideShareCount,
         status: patch.status ?? existing.status,
         endReason: patch.endReason !== undefined ? patch.endReason : existing.endReason,
         lastErrorCode: patch.lastErrorCode !== undefined ? patch.lastErrorCode : existing.lastErrorCode,
@@ -970,7 +985,7 @@ export function createSelDb({
       sqlite
         .prepare(
           `UPDATE sel_sessions
-           SET character_id = ?, status = ?, end_reason = ?, last_error_code = ?,
+           SET character_id = ?, character_switch_count = ?, guide_share_count = ?, status = ?, end_reason = ?, last_error_code = ?,
                current_step = ?, step_completion_json = ?, student_total_chars = ?,
                completed_voluntarily = ?, crisis_triggered = ?, crisis_level = ?,
                coding_status = ?, unit_metrics_json = ?, last_activity_at = ?, ended_at = ?
@@ -978,6 +993,8 @@ export function createSelDb({
         )
         .run(
           next.characterId,
+          next.characterSwitchCount,
+          next.guideShareCount,
           next.status,
           next.endReason,
           next.lastErrorCode,

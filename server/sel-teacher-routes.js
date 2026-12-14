@@ -77,6 +77,7 @@ export function buildExportCsv(rows) {
       ended_at: row.endedAt || '',
       duration_sec: durationSec,
       character_id: row.characterId,
+      character_switch_count: row.characterSwitchCount ?? 0,
       scenario_or_item_id: row.scenarioOrItemId,
       step_completion_json: JSON.stringify(row.stepCompletion || {}),
       student_total_chars: row.studentTotalChars ?? 0,

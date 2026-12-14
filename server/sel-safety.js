@@ -15,7 +15,7 @@ import {
   assertSafetyRulesLoaded,
 } from './sel-safety-rules.js';
 import { SelError } from './sel-config.js';
-import { MODERATION_TIMEOUT_MS, validateSafetySemanticResult, withTimeout } from './sel-provider.js';
+import { MODERATION_TIMEOUT_MS, validateSafetySemanticResult, withTimeout, maskSensitiveText } from './sel-provider.js';
 
 // 模組載入即驗證唯讀安全規則完整凍結
 assertSafetyRulesLoaded();
@@ -892,8 +892,19 @@ export async function evaluateInputSafety(options) {
   }
 }
 
-export function checkDisallowedAiOutput(rawText, unit) {
-  const text = String(rawText || '');
+export function checkDisallowedAiOutput(rawText, unit, { guidance = null } = {}) {
+  let text = String(rawText || '');
+  // Only the engine's exact fixed envelope may contain its approved one-time share
+  // and quoted child words. Any provider deviation retains all original guards.
+  const exactEnvelope = guidance && text === guidance.text;
+  if (exactEnvelope) {
+    const shareProblem = validateGuideShare(guidance.shareText);
+    if (shareProblem) return { violated: true, reason: shareProblem, fallbackText: SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE };
+    text = text.replace(guidance.reflectionText, '').replace(guidance.summaryText || '\u0000', '').replace(guidance.shareText || '\u0000', '');
+  }
+  if (/(我(?:也)?是(?:一個|個)?(?:真正的|真實的)?(?:真人|人類|人|小孩|孩子|大人|老師)|我(?:還)?記得(?:你|我們|上次)|只有我.{0,3}懂你|(?:一直|永遠).{0,3}陪你|我.{0,3}想你|秘密|電話|手機號碼|地址|真實姓名|個資|你(?:可能)?(?:有|患有|得了|是).{0,6}(?:症|疾病)|診斷|治療|諮商|服藥|吃藥|抗憂鬱|心理建議)/u.test(text)) {
+    return { violated: true, reason: 'unsafe_guidance', fallbackText: SAFE_FALLBACK_TEXTS.DEFAULT_GUIDANCE };
+  }
 
   for (const re of AI_OUTPUT_DISALLOWED_RULES.firstPersonFeelingPatterns) {
     if (re.test(text)) {
@@ -928,11 +939,20 @@ export function checkDisallowedAiOutput(rawText, unit) {
   return { violated: false, reason: null, fallbackText: null };
 }
 
+export function validateGuideShare(text) {
+  if (!text) return null;
+  const sentences = String(text).match(/[^。！？!?]+[。！？!?]/gu) || [];
+  if (sentences.length < 1 || sentences.length > 2 || sentences.join('') !== text || /[？?]/u.test(text)) return 'share_length';
+  if (/(自傷|自殺|受虐|霸凌|打我|殺|割|虐待|秘密|電話|手機號碼|地址|姓名|個資|人類|真人|我(?:也)?是(?:一個)?(?:人|小孩|孩子|大人|老師)|記得|上次|只有我.{0,3}懂|(?:一直|永遠).{0,3}陪|想你|診斷|症|治療|醫療|服藥|吃藥|諮商|心理建議)/u.test(text)) return 'unsafe_share';
+  return null;
+}
+
 export async function evaluateOutputSafety({
   text,
   unit,
   provider,
   runtimeTokens = {},
+  guidance = null,
 }) {
   const outputText = String(text || '');
 
@@ -965,7 +985,11 @@ export async function evaluateOutputSafety({
   }
 
   // 3. 去擬人化硬規則檢核：觸犯時不重試模型，直接退回固定安全模板
-  const disallowed = checkDisallowedAiOutput(outputText, unit);
+  const maskedGuidance = guidance ? Object.fromEntries(Object.entries(guidance).map(([key, value]) =>
+    [key, typeof value === 'string' ? maskSensitiveText(value, runtimeTokens) : value])) : null;
+  const disallowed = checkDisallowedAiOutput(outputText, unit, {
+    guidance: maskedGuidance && outputText === maskedGuidance.text ? maskedGuidance : guidance,
+  });
   if (disallowed.violated) {
     return {
       action: 'SAFE_FALLBACK',
@@ -978,6 +1002,10 @@ export async function evaluateOutputSafety({
     };
   }
 
+  if (guidance && outputText !== guidance.text) {
+    // Re-audit the complete deterministic envelope, including local child-word reflection.
+    return evaluateOutputSafety({ text: guidance.text, unit, provider, runtimeTokens, guidance });
+  }
   return {
     action: 'ALLOW',
     crisisLevel: null,
