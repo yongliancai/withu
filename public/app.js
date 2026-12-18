@@ -1,5 +1,7 @@
 // 伴旅 WithU — PWA front end (no build step).
 import { portraitSVG, sceneSVG, hasScene, LOOK_OPTIONS, setPortraitStyle, stickerSVG, STICKER_LIST, mascotSVG, APP_THEMES } from './art.js';
+import { installDeviceSpeech, originalMessageText } from './device-speech.js';
+const deviceSpeechButton = text => `<button type="button" class="device-speech" data-device-speech="${esc(text)}" aria-pressed="false" hidden>播放・裝置朗讀</button>`;
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7,6 +9,7 @@ const app = $('#app');
 const tabs = $('#tabs');
 
 const S = { me: null, meta: null, rels: [], timers: [], room: null };
+const deviceSpeech = installDeviceSpeech(window, document, () => !!S.room?.sending);
 
 async function api(path, { method = 'GET', body, form } = {}) {
   const res = await fetch(path, {
@@ -1027,7 +1030,7 @@ function messageBody(m, rel, prev, out, side, glow) {
   }
   const readMark = side === 'me' && typeof m.id === 'number' && m.id <= (S.room?.charReadId || 0) ? '<span class="read">已讀</span>' : '';
   const quote = m.card?.storyReply ? `<div class="sq">回覆限時動態：${esc(m.card.storyReply)}</div>` : '';
-  return out + `<div class="msg ${side}${glow}" data-id="${m.id}">${side === 'me' ? `<span class="time">${readMark}${hhmm(m.at)}</span>` : ''}<div class="bubble">${quote}${esc(m.text)}</div>${side === 'him' ? `<span class="time">${hhmm(m.at)}</span>` : ''}</div>`;
+  return out + `<div class="msg ${side}${glow}" data-id="${m.id}">${side === 'me' ? `<span class="time">${readMark}${hhmm(m.at)}</span>` : ''}<div class="bubble">${quote}${esc(m.text)}${side === 'him' && m.card?.deviceSpeech ? deviceSpeechButton(m.text) : ''}</div>${side === 'him' ? `<span class="time">${hhmm(m.at)}</span>` : ''}</div>`;
 }
 
 function cardHtml(m, rel) {
@@ -1443,9 +1446,12 @@ async function renderRoom(relId) {
   S.room.markRetracted = markRetracted;
 
   async function startRecording() {
-    if (!navigator.mediaDevices?.getUserMedia) return toast('這個瀏覽器不能錄音');
+    const releaseSpeech = deviceSpeech.hold();
     let stream0;
-    try { stream0 = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('需要麥克風權限才能錄語音'); }
+    try {
+    if (!navigator.mediaDevices?.getUserMedia) return toast('這個瀏覽器不能錄音');
+    stream0 = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!live()) { stream0.getTracks().forEach(t => t.stop()); releaseSpeech(); return; }
     const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
     const rec = new MediaRecorder(stream0, type ? { mimeType: type } : undefined);
     const chunks = []; const started = Date.now();
@@ -1455,7 +1461,8 @@ async function renderRoom(relId) {
     const timer = setInterval(() => { const s = Math.round((Date.now() - started) / 1000); $('#recT').textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`; if (s >= 60) $('#recSend').click(); }, 500);
     const stop = (sendIt) => {
       clearInterval(timer);
-      rec.onstop = () => {
+      rec.onstop = async () => {
+        try {
         stream0.getTracks().forEach(t => t.stop());
         comp.hidden = false; recC.hidden = true;
         if (!sendIt) return;
@@ -1464,13 +1471,17 @@ async function renderRoom(relId) {
         const fd = new FormData();
         fd.append('voice', blob, (rec.mimeType || '').includes('mp4') ? 'voice.m4a' : 'voice.webm');
         fd.append('duration', String(Math.round((Date.now() - started) / 1000)));
-        send(fd);
+        await send(fd);
+        } finally { releaseSpeech(); }
       };
-      rec.stop();
+      try { rec.stop(); } catch { rec.onerror(); }
     };
     $('#recCancel').onclick = () => stop(false);
     $('#recSend').onclick = () => stop(true);
+    rec.onerror = () => { stream0.getTracks().forEach(t => t.stop()); releaseSpeech(); comp.hidden = false; recC.hidden = true; clearInterval(timer); };
     rec.start();
+    } catch { stream0?.getTracks().forEach(t => t.stop()); releaseSpeech(); toast('無法錄音，請確認麥克風權限'); }
+    finally { if (!stream0) releaseSpeech(); }
   }
 
   // poll for proactive messages while the room is open
@@ -1615,10 +1626,11 @@ function bindStream(root) {
   $$('.msg.him[data-id] > .bubble', root).forEach(b => {
     const mid = Number(b.parentElement.dataset.id); if (!mid) return;
     let t = null;
-    const start = () => { t = setTimeout(() => { t = null; navigator.vibrate?.(15); openMsgFeedback(mid, b.textContent); }, 550); };
+    const originalText = () => originalMessageText(S.room?.messages, mid);
+    const start = () => { t = setTimeout(() => { t = null; navigator.vibrate?.(15); openMsgFeedback(mid, originalText()); }, 550); };
     const stop = () => { if (t) { clearTimeout(t); t = null; } };
     b.addEventListener('pointerdown', start); ['pointerup', 'pointerleave', 'pointercancel', 'pointermove'].forEach(ev => b.addEventListener(ev, ev === 'pointermove' ? (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 6) stop(); } : stop));
-    b.addEventListener('contextmenu', (e) => { e.preventDefault(); stop(); openMsgFeedback(mid, b.textContent); });
+    b.addEventListener('contextmenu', (e) => { e.preventDefault(); stop(); openMsgFeedback(mid, originalText()); });
   });
   $$('[data-audio]', root).forEach(b => b.onclick = () => {
     if (!b.dataset.audio || b.dataset.audio === 'null') return;
@@ -1821,11 +1833,14 @@ async function openCall(rel) {
   const t0 = Date.now();
   const tick = setInterval(() => { const sec = Math.round((Date.now() - t0) / 1000); $('#ctT', el).textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }, 1000);
   let rec = null, stream = null, chunks = [], recAt = 0, busy = false, audio = null, ended = false;
+  let releaseSpeech = () => {};
   const setSub = (t) => { $('#ctSub', el).textContent = t; };
   const mic = $('#ctMic', el);
   const hang = async (reason) => {
     if (ended) return; ended = true;
     clearInterval(tick); try { rec?.stop(); } catch {} stream?.getTracks().forEach(t => t.stop()); audio?.pause();
+    deviceSpeech.stop();
+    releaseSpeech();
     try { await api(`/api/rels/${rel.id}/call/end`, { method: 'POST' }); } catch {}
     el.remove(); if (reason) toast(reason);
     if (location.hash === `#/chat/${rel.id}`) renderRoom(rel.id);
@@ -1834,21 +1849,29 @@ async function openCall(rel) {
   mic.onclick = async () => {
     if (busy) return;
     if (!rec) {
+      busy = true; mic.disabled = true;
+      releaseSpeech = deviceSpeech.hold();
+      try {
       if (!navigator.mediaDevices?.getUserMedia) return toast('這個瀏覽器不能錄音');
-      try { stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('需要麥克風權限才能講電話'); }
+      stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (ended) { stream.getTracks().forEach(t => t.stop()); releaseSpeech(); return; }
       audio?.pause();
       const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
       rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
       chunks = []; recAt = Date.now();
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-      rec.onstop = () => send(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), rec.mimeType);
+      rec.onstop = () => { if (!ended) send(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }), rec.mimeType); else releaseSpeech(); };
+      rec.onerror = () => { releaseSpeech(); stream?.getTracks().forEach(t => t.stop()); stream = null; rec = null; busy = false; mic.disabled = false; };
       rec.start(); mic.classList.add('on'); setSub('在聽你說……說完點一下');
-    } else { rec.stop(); }
+      busy = false; mic.disabled = false;
+      } catch { releaseSpeech(); stream?.getTracks().forEach(t => t.stop()); stream = null; rec = null; toast('無法錄音，請確認麥克風權限'); }
+      finally { if (!rec) { releaseSpeech(); busy = false; mic.disabled = false; } }
+    } else { try { rec.stop(); } catch { rec.onerror(); } }
   };
   const send = async (blob, mime) => {
     const dur = Math.round((Date.now() - recAt) / 1000);
     rec = null; mic.classList.remove('on');
-    if (blob.size < 1500) return setSub('太短了，再說一次');
+    if (blob.size < 1500) { releaseSpeech(); return setSub('太短了，再說一次'); }
     busy = true; mic.disabled = true; setSub(`${P}在聽……`);
     const fd = new FormData();
     fd.append('voice', blob, (mime || '').includes('mp4') ? 'voice.m4a' : 'voice.webm');
@@ -1860,10 +1883,15 @@ async function openCall(rel) {
       const said = (r.texts || []).join(' ');
       if (!said) { setSub('沒聽清楚，再說一次'); return; }
       setSub(`「${said}」`);
+      $('#ctDevice', el)?.remove();
+      if (r.deviceSpeech) {
+        const box = document.createElement('div'); box.id = 'ctDevice';
+        box.innerHTML = deviceSpeechButton(said); $('#ctSub', el).after(box);
+      }
       if (r.audio) { audio = new Audio(r.audio); mic.classList.add('speaking'); await audio.play().catch(() => {}); await new Promise(res => { audio.onended = res; audio.onerror = res; }); mic.classList.remove('speaking'); }
-      setSub('換你說。點一下開始');
+      if (!r.deviceSpeech) setSub('換你說。點一下開始');
     } catch (e) { setSub(e.message); }
-    finally { busy = false; mic.disabled = false; }
+    finally { busy = false; mic.disabled = false; releaseSpeech(); }
   };
 }
 

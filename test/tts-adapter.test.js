@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+process.loadEnvFile = undefined;
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'withu-tts-adapter-'));
+process.env.OPENAI_API_KEY = 'fake-local-test';
+process.env.MOCK_LLM = '0';
+const { config } = await import('../server/config.js');
+const { openai, tts } = await import('../server/llm.js');
+const { db } = await import('../server/db.js');
+test.after(() => db.close());
+
+test('real TTS adapter: cloud bytes, disabled, temporary recovery, retirement logged once with no new table', async () => {
+  let calls = 0, failure;
+  openai.audio.speech.create = async () => { calls++; if (failure) throw failure; return { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }; };
+  const options = { userId: null, text: '測試同一段文字', voice: 'cedar', instructions: 'mock' };
+  config.cloudTts = true; config.ttsModel = 'fake-model';
+  assert.deepEqual(await tts(options), Buffer.from([1, 2, 3]));
+  config.cloudTts = false; assert.equal(await tts(options), null); assert.equal(calls, 1);
+  config.cloudTts = true; failure = Object.assign(new Error('mock temporary'), { status: 503 });
+  await assert.rejects(tts(options), /temporary/); failure = null;
+  assert.deepEqual(await tts(options), Buffer.from([1, 2, 3]));
+  failure = Object.assign(new Error('mock model retired'), { status: 404, code: 'model_not_found' });
+  assert.deepEqual(await Promise.all([tts(options), tts(options), tts(options)]), [null, null, null]);
+  assert.equal(calls, 6); assert.equal(await tts(options), null); assert.equal(calls, 6);
+  assert.equal(db.prepare(`SELECT count(*) n FROM logs WHERE source='tts' AND message='語音模型已停用，改用裝置朗讀'`).get().n, 1);
+  assert.equal(db.prepare(`SELECT count(*) n FROM sqlite_master WHERE type='table' AND name='tts_unavailable'`).get().n, 0);
+  config.ttsModel = 'another-fake-model'; failure = null;
+  assert.ok(await tts(options)); assert.equal(calls, 7);
+});

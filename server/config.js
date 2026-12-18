@@ -39,6 +39,7 @@ export const config = {
   llmTimeoutMs: num(env.LLM_TIMEOUT_MS, 45000),
   moderationTimeoutMs: num(env.MODERATION_TIMEOUT_MS, 5000),
   ttsModel: env.TTS_MODEL || 'gpt-4o-mini-tts',
+  cloudTts: env.CLOUD_TTS_ENABLED !== '0',
   sttModel: env.STT_MODEL || 'gpt-4o-mini-transcribe',
   // USD per 1M tokens, used only for the admin cost estimate
   price: {

@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { db, now } from './db.js';
 import { logIssue } from './logger.js';
 import { budgetPaused } from './budget.js';
+import { createTtsCircuit } from './ttsFallback.js';
 
 // maxRetries 1：連線錯誤、429、5xx 只自動重試一次；文字類呼叫另外在每次呼叫設逾時（生圖比較久，維持預設）
 export const openai = config.mock ? null : new OpenAI({ apiKey: config.openaiKey, maxRetries: 1 });
@@ -83,17 +84,23 @@ export async function jsonCall({ userId, kind, tier = 'cheap', instructions, inp
   }
 }
 
-export async function tts({ userId, text, voice, instructions }) {
-  if (config.mock) { logUsage(userId, 'tts', 'mock', null, text.length); return null; }
-  let res;
-  try {
-    res = await openai.audio.speech.create({ model: config.ttsModel, voice, input: wellFormed(text), instructions: wellFormed(instructions), response_format: 'mp3' }, { timeout: config.llmTimeoutMs });
-  } catch (e) {
-    logIssue({ level: 'warn', source: 'tts', message: `語音合成失敗，改傳文字：${e.message}`, error: e, detail: { voice, length: text.length }, userId });
-    throw e;
-  }
-  logUsage(userId, 'tts', config.ttsModel, null, text.length);
-  return Buffer.from(await res.arrayBuffer());
+const synthesize = createTtsCircuit({
+  log: (e, { userId, text, voice, model }, permanent) => logIssue({ level: 'warn', source: 'tts',
+    message: permanent ? '語音模型已停用，改用裝置朗讀' : `語音合成失敗，改傳文字：${e.message}`,
+    error: e, detail: { model, voice, length: text.length }, userId }),
+  request: async ({ userId, text, voice, instructions, model }) => {
+    if (config.mock) { logUsage(userId, 'tts', 'mock', null, text.length); return null; }
+    const res = await openai.audio.speech.create({ model, voice, input: wellFormed(text), instructions: wellFormed(instructions), response_format: 'mp3' }, { timeout: config.llmTimeoutMs });
+    const buffer = Buffer.from(await res.arrayBuffer());
+    logUsage(userId, 'tts', model, null, text.length);
+    return buffer.length ? buffer : null;
+  },
+});
+export function tts(options) {
+  return synthesize({ ...options, model: config.ttsModel, enabled: config.cloudTts });
+}
+export function ttsStatus() {
+  return !config.cloudTts ? 'disabled' : synthesize.status(config.ttsModel);
 }
 
 export async function stt({ userId, buffer, filename, durationSec }) {
