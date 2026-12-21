@@ -6,7 +6,8 @@
     "start": "node server/index.js",
     "dev": "MOCK_LLM=1 node --watch server/index.js",
     "vapid": "node scripts/gen-vapid.js",
-    "test": "node --test test/core.test.js"
+    "test": "node --import ./test/no-env-file.js --test test/core.test.js test/tts-fallback.test.js test/tts-adapter.test.js",
+    "test:tts-integration": "node scripts/tts-fallback-demo.js --verify"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

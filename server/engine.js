@@ -572,7 +572,7 @@ async function runTurnInner({ user, relId, userText = '', imageMedia = null, tri
       if (buf) { media = `${id('a_')}.mp3`; fs.writeFileSync(path.join(config.dataDir, 'audio', media), buf); }
     } catch (e) { /* logged in llm.js; fall back to text */ }
     if (media) addMessage(rel, 'char', 'voice', { text: joined, media, proactive: isProactive, reason: triggerKey });
-    else texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, proactive: isProactive, reason: triggerKey }));
+    else texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, card: { deviceSpeech: true }, proactive: isProactive, reason: triggerKey }));
   } else {
     actions.forEach(tx => addMessage(rel, 'system', 'scene', { text: tx, card: { action: true } }));
     texts.forEach(tx => addMessage(rel, 'char', 'text', { text: tx, proactive: isProactive, reason: triggerKey, card: face ? { face: true } : null }));

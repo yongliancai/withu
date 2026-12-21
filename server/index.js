@@ -647,7 +647,10 @@ app.post('/api/rels/:id/call/turn', auth, upload.single('voice'), wrap(async (re
         }
       } catch { /* 合成失敗就只回文字 */ }
     }
-    res.json({ heard: text, texts: rows.map(r => r.text), audio, leftSec: S('callDailyMinutes') * 60 - callUsedSec(req.user.id) });
+    if (said && !audio) {
+      for (const row of rows) db.prepare(`UPDATE messages SET card=json_set(COALESCE(card,'{}'),'$.deviceSpeech',json('true')) WHERE id=?`).run(row.id);
+    }
+    res.json({ heard: text, texts: rows.map(r => r.text), audio, deviceSpeech: !!said && !audio, leftSec: S('callDailyMinutes') * 60 - callUsedSec(req.user.id) });
   } finally { busyRels.delete(rel.id); }
 }));
 app.post('/api/rels/:id/call/end', auth, (req, res) => {
